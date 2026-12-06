@@ -136,7 +136,22 @@ await attached.loadModel();
 Keyboard shortcuts across all adapters:
 - `Tab`: accept full ghost suggestion (and immediately pre-fetch the next chunk on non-terminal phrases)
 - `Alt+ArrowRight` or `Ctrl+ArrowRight`: accept next word
+- `Alt+]` / `Alt+[`: cycle through alternative predictions when `maxCandidates > 1` (opt-in; default `1`)
 - `Escape`: dismiss suggestion
+
+### Opt-in Multi-Candidate Predictions (`maxCandidates`)
+
+Single-prediction inline ghost text (`maxCandidates: 1`) is the default. To generate multiple distinct completions in one batched pass (shared prefill + top-K first-token branching on WebGPU, `n > 1` on OpenAI-compatible HTTP endpoints, and top-K prefix matches from `PromptHistory`):
+
+```ts
+const ghost = createGhostPromptExtension({
+  provider,
+  maxCandidates: 3, // default: 1
+});
+```
+
+- **Zero-flicker multi-candidate typeahead:** if you keep typing characters that match candidate #2 or #3 instead of #1, the store switches to that candidate in `0 ms` with no new model call.
+- **Inline cycling:** press `Alt+]` / `Alt+[` (or call `nextCandidate()` / `prevCandidate()`) to cycle through `snapshot.candidates` (`snapshot.activeIndex` tracks the active index so you can render a `1/3` indicator or custom picker UI).
 
 ---
 

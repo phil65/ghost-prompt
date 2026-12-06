@@ -31,6 +31,13 @@ export interface CompletionPartial {
   tokensGenerated: number;
 }
 
+export interface CompletionCandidate {
+  text: string;
+  p0: number;
+  geoMeanP: number;
+  source: "history" | "model";
+}
+
 export interface CompletionRequest {
   /** Text typed so far (before the cursor), or full framed prompt when sent to a provider. */
   prefix: string;
@@ -50,6 +57,8 @@ export interface CompletionRequest {
   recentPrompts?: string[];
   /** Maximum new tokens to generate. */
   maxTokens?: number;
+  /** Number of alternative completion candidates to produce (default `1`). */
+  maxCandidates?: number;
   /** Minimum probability required for the first newly generated token (0..1). */
   minP0?: number;
   /** Minimum geometric-mean probability across kept tokens (0..1). */
@@ -63,8 +72,10 @@ export interface CompletionRequest {
 }
 
 export interface CompletionResult {
-  /** Suggested ghost text to render after the cursor, or "" when suppressed. */
+  /** Primary ghost text suggestion to render after the cursor, or "" when suppressed. */
   text: string;
+  /** Ranked completion candidates when available (element 0 matches `text`). */
+  candidates?: CompletionCandidate[];
   /** Probability (0..1) of the first newly emitted token (excluding replayed prefix tokens). */
   p0: number;
   /** Geometric mean probability (0..1) across kept completion tokens. */
@@ -169,6 +180,8 @@ export interface CompleterOptions {
   turn1Thresholds?: Partial<Thresholds>;
   /** Stop at comma after N words to keep ghost text crisp (default `3`, `0` disables). */
   stopCommaAfterWords?: number;
+  /** Maximum completion candidates to generate per request (default `1`; set `2` or `3` for `Alt+]` cycling & multi-branch typeahead). */
+  maxCandidates?: number;
 }
 
 export type ProviderState = "idle" | "checking" | "unsupported" | "loading" | "ready" | "error";
@@ -176,6 +189,10 @@ export type ProviderState = "idle" | "checking" | "unsupported" | "loading" | "r
 export interface GhostPromptSnapshot {
   /** Current inline ghost text suggestion ("" when none). */
   suggestion: string;
+  /** Ranked active candidates (`suggestion === candidates[activeIndex]?.text ?? ""`). */
+  candidates: CompletionCandidate[];
+  /** Index into `candidates` currently displayed as `suggestion`. */
+  activeIndex: number;
   /** Source of the current suggestion. */
   source: "history" | "model" | "none";
   /** Whether a completion request is currently in flight. */

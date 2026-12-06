@@ -1,4 +1,4 @@
-import type { ConversationTurn } from "./types.js";
+import type { CompletionCandidate, ConversationTurn } from "./types.js";
 
 export interface SplitPromptContext {
   /** Static cacheable turn prefix ending cleanly at `"User:"` (no trailing space), or `""` on Turn 1. */
@@ -160,4 +160,41 @@ export function sliceTypeahead(
   const typed = currentValue.slice(previousValue.length);
   if (!activeSuggestion.startsWith(typed)) return null;
   return activeSuggestion.slice(typed.length);
+}
+
+/**
+ * Multi-candidate zero-flicker typeahead: when the user appends characters matching *any*
+ * active candidate, slices all matching candidates and automatically switches to the matching
+ * branch in 0 ms without a new model call. Returns `null` when no candidate matches.
+ */
+export function selectTypeaheadCandidates(
+  currentValue: string,
+  previousValue: string,
+  candidates: readonly CompletionCandidate[],
+  activeIndex: number,
+): { candidates: CompletionCandidate[]; activeIndex: number } | null {
+  if (candidates.length === 0) return null;
+  if (currentValue.length <= previousValue.length) return null;
+  if (!currentValue.startsWith(previousValue)) return null;
+
+  const typed = currentValue.slice(previousValue.length);
+  const next: CompletionCandidate[] = [];
+  let nextActiveIndex = 0;
+
+  for (let i = 0; i < candidates.length; i++) {
+    const c = candidates[i];
+    if (!c.text.startsWith(typed)) continue;
+    const remaining = c.text.slice(typed.length);
+    if (remaining.length === 0) {
+      // Exact consumption of a candidate — only return empty if nothing else extends it
+      continue;
+    }
+    if (i === activeIndex) {
+      nextActiveIndex = next.length;
+    }
+    next.push({ ...c, text: remaining });
+  }
+
+  if (next.length === 0) return null;
+  return { candidates: next, activeIndex: nextActiveIndex };
 }

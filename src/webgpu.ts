@@ -53,6 +53,7 @@ export type WorkerInboundMessage =
         prompt: string;
         staticPrefix?: string;
         maxTokens: number;
+        maxCandidates: number;
         streamPartials: boolean;
       };
     }
@@ -168,6 +169,7 @@ export class WebGpuWorkerProvider implements CompletionProvider {
           prompt: request.prefix,
           staticPrefix,
           maxTokens: request.maxTokens ?? 8,
+          maxCandidates: Math.max(1, Math.min(5, request.maxCandidates ?? 1)),
           streamPartials: Boolean(request.onPartial),
         },
         { onPartial: request.onPartial },

@@ -51,7 +51,17 @@ const mockProvider = {
       return { text: " test for auth?", p0: 0.92, geoMeanP: 0.88, source: "model", latencyMs: 4 };
     }
     if (req.prefix.endsWith("can you ")) {
-      return { text: "add a unit", p0: 0.9, geoMeanP: 0.85, source: "model", latencyMs: 4 };
+      return {
+        text: "add a unit",
+        p0: 0.9,
+        geoMeanP: 0.85,
+        source: "model",
+        latencyMs: 4,
+        candidates: [
+          { text: "add a unit", p0: 0.9, geoMeanP: 0.85, source: "model" },
+          { text: "explain the fix", p0: 0.45, geoMeanP: 0.78, source: "model" },
+        ],
+      };
     }
     return { text: "", p0: 0.1, geoMeanP: 0.1, source: "none", latencyMs: 2 };
   },
@@ -175,13 +185,39 @@ try {
   await page.keyboard.press("Escape");
   await page.waitForFunction(() => document.querySelector(".cm-ghost-prompt") === null);
 
-  // 7. Clean destroy
+  // 7. Opt-in multi-candidate cycling (Alt+] / Alt+[) and 0 ms secondary typeahead
+  await page.evaluate(() => {
+    const { view, handle } = window.__CM_E2E__;
+    handle.store.setMaxCandidates(2);
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: "" } });
+  });
+  await cmContent.click();
+  await page.keyboard.type("can you ");
+  await page.waitForFunction(
+    () => document.querySelector(".cm-ghost-prompt")?.textContent === "add a unit",
+  );
+  await page.keyboard.press("Alt+]");
+  await page.waitForFunction(
+    () => document.querySelector(".cm-ghost-prompt")?.textContent === "explain the fix",
+  );
+  await page.keyboard.press("Alt+[");
+  await page.waitForFunction(
+    () => document.querySelector(".cm-ghost-prompt")?.textContent === "add a unit",
+  );
+  const callsBeforeSwitch = await page.evaluate(() => window.__CM_E2E__.calls.length);
+  await page.keyboard.type("ex");
+  await page.waitForFunction(
+    () => document.querySelector(".cm-ghost-prompt")?.textContent === "plain the fix",
+  );
+  assert.equal(await page.evaluate(() => window.__CM_E2E__.calls.length), callsBeforeSwitch);
+
+  // 8. Clean destroy
   await page.evaluate(async () => {
     window.__CM_E2E__.view.destroy();
     await window.__CM_E2E__.handle.destroy();
   });
 
-  console.log("Playwright CodeMirror 6 E2E (7 scenarios): OK");
+  console.log("Playwright CodeMirror 6 E2E (8 scenarios): OK");
 } finally {
   await browser.close();
   server.close();

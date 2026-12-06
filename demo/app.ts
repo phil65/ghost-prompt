@@ -31,10 +31,12 @@ const SCENARIOS: Record<string, DemoScenario> = {
 
 const presetEl = document.getElementById("preset") as HTMLSelectElement;
 const editorModeEl = document.getElementById("editorMode") as HTMLSelectElement;
+const maxCandidatesEl = document.getElementById("maxCandidates") as HTMLSelectElement;
 const loadBtn = document.getElementById("loadBtn") as HTMLButtonElement;
 const browseHfBtn = document.getElementById("browseHfBtn") as HTMLButtonElement;
 const clearBtn = document.getElementById("clearBtn") as HTMLButtonElement;
 const statusEl = document.getElementById("status") as HTMLSpanElement;
+const candBadge = document.getElementById("candBadge") as HTMLSpanElement;
 const scenarioEl = document.getElementById("scenario") as HTMLSelectElement;
 const assistantBox = document.getElementById("assistantBox") as HTMLDivElement;
 const cmHost = document.getElementById("cmHost") as HTMLDivElement;
@@ -88,6 +90,13 @@ function updateScenario() {
 
 const store = new GhostPromptStore({
   provider: createProvider(presetEl.value),
+  maxCandidates: Number(maxCandidatesEl.value) || 1,
+});
+
+maxCandidatesEl.addEventListener("change", () => {
+  store.setMaxCandidates(Number(maxCandidatesEl.value) || 1);
+  if (editorModeEl.value === "codemirror") cm.view.focus();
+  else promptEl.focus();
 });
 
 scenarioEl.addEventListener("change", () => {
@@ -99,6 +108,12 @@ updateScenario();
 
 store.subscribe(() => {
   const snap = store.getSnapshot();
+  if (snap.candidates.length > 1) {
+    candBadge.style.display = "inline-block";
+    candBadge.textContent = `${snap.activeIndex + 1} / ${snap.candidates.length}`;
+  } else {
+    candBadge.style.display = "none";
+  }
   if (snap.providerState === "loading") {
     const pct = snap.loadProgress?.progress ? `${Math.round(snap.loadProgress.progress)}%` : "…";
     statusEl.textContent = `Downloading ${snap.loadProgress?.file ?? ""} ${pct}`;

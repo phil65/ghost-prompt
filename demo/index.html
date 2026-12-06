@@ -114,6 +114,10 @@
           <option value="codemirror" selected>Editor: CodeMirror 6 (ghost-prompt/codemirror)</option>
           <option value="textarea">Editor: &lt;textarea&gt; (ghost-prompt/dom)</option>
         </select>
+        <select id="maxCandidates" title="Opt-in multi-candidate batched predictions (Alt+] / Alt+[ to cycle)">
+          <option value="1" selected>Candidates: 1</option>
+          <option value="3">Candidates: 3 (Alt+]/[)</option>
+        </select>
         <select id="scenario">
           <option value="en-auth">EN — Auth bug fix (try: "can you also add a unit ")</option>
           <option value="de-deploy">DE — Deployment options (try: "fass das bitte kurz ")</option>
@@ -130,9 +134,12 @@
     </div>
     <div class="row" style="justify-content: space-between; margin-top: 10px;">
       <span class="hint">
-        <kbd>Tab</kbd> accept · <kbd>Alt+→</kbd> next word · <kbd>Esc</kbd> dismiss
+        <kbd>Tab</kbd> accept · <kbd>Alt+→</kbd> next word · <kbd>Alt+]</kbd>/<kbd>[</kbd> cycle · <kbd>Esc</kbd> dismiss
       </span>
-      <button id="submitBtn">Submit (save to history)</button>
+      <div class="row">
+        <span id="candBadge" class="pill" style="display: none;"></span>
+        <button id="submitBtn">Submit (save to history)</button>
+      </div>
     </div>
   </div>
 

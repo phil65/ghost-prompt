@@ -1,7 +1,8 @@
 import { PromptCompleter } from "./completer.js";
-import { extractNextWord, sliceTypeahead } from "./text.js";
+import { extractNextWord, selectTypeaheadCandidates } from "./text.js";
 import type {
   CompleterOptions,
+  CompletionCandidate,
   CompletionProvider,
   ConversationTurn,
   GhostPromptSnapshot,
@@ -31,8 +32,8 @@ export interface UpdateInputOptions {
  *
  * Implements `subscribe` / `getSnapshot` (directly compatible with React's
  * `useSyncExternalStore`) and handles adaptive debouncing, cooperative abort,
- * zero-flicker prefix typeahead, instant post-accept chaining, full/word-by-word
- * acceptance, and provider lifecycle.
+ * multi-candidate zero-flicker typeahead, `Alt+]` / `Alt+[` cycling, instant
+ * post-accept chaining, full/word-by-word acceptance, and provider lifecycle.
  */
 export class GhostPromptStore {
   readonly completer: PromptCompleter;
@@ -53,6 +54,8 @@ export class GhostPromptStore {
 
   private snapshot: GhostPromptSnapshot = {
     suggestion: "",
+    candidates: [],
+    activeIndex: 0,
     source: "none",
     isGenerating: false,
     providerState: "idle",
@@ -89,8 +92,18 @@ export class GhostPromptStore {
     this.enabled = enabled;
     if (!enabled) {
       this.cancelPending();
-      this.update({ suggestion: "", source: "none", isGenerating: false });
+      this.update({
+        suggestion: "",
+        candidates: [],
+        activeIndex: 0,
+        source: "none",
+        isGenerating: false,
+      });
     }
+  }
+
+  setMaxCandidates(maxCandidates: number): void {
+    this.completer.setMaxCandidates(maxCandidates);
   }
 
   setProvider(provider: CompletionProvider | null): void {
@@ -102,6 +115,8 @@ export class GhostPromptStore {
       loadProgress: null,
       error: null,
       suggestion: "",
+      candidates: [],
+      activeIndex: 0,
       source: "none",
     });
   }
@@ -155,7 +170,7 @@ export class GhostPromptStore {
    * Call on every input change.
    *
    * - If the cursor is not at the end of the text, clears ghost text.
-   * - If the user typed characters matching the active ghost text, trims it in 0 ms (no flicker).
+   * - If the user typed characters matching *any* active candidate, slices & switches to it in 0 ms.
    * - Otherwise uses adaptive debouncing (`wordBoundaryDebounceMs` after space, `debounceMs` mid-word).
    */
   updateInput(value: string, options: UpdateInputOptions = {}): void {
@@ -178,32 +193,54 @@ export class GhostPromptStore {
     if (!cursorAtEnd || !value.trim()) {
       this.cancelPending();
       if (this.snapshot.suggestion || this.snapshot.isGenerating) {
-        this.update({ suggestion: "", source: "none", isGenerating: false });
+        this.update({
+          suggestion: "",
+          candidates: [],
+          activeIndex: 0,
+          source: "none",
+          isGenerating: false,
+        });
       }
       return;
     }
 
-    // Zero-flicker prefix typeahead: user is typing along our current suggestion
-    const continued = sliceTypeahead(value, prevValue, this.snapshot.suggestion);
-    if (continued !== null) {
-      if (continued.length > 0) {
-        this.update({ suggestion: continued });
-        return;
-      }
-      // User typed the entire suggestion; clear and let next debounce fetch continuation
-      this.update({ suggestion: "", source: "none" });
-    } else if (this.snapshot.suggestion) {
-      this.update({ suggestion: "", source: "none" });
+    // Zero-flicker multi-candidate typeahead: if user types along ANY active candidate,
+    // immediately slice and switch to it in 0 ms without a new model call!
+    const continued = selectTypeaheadCandidates(
+      value,
+      prevValue,
+      this.snapshot.candidates,
+      this.snapshot.activeIndex,
+    );
+    if (continued) {
+      const active = continued.candidates[continued.activeIndex];
+      this.update({
+        candidates: continued.candidates,
+        activeIndex: continued.activeIndex,
+        suggestion: active.text,
+        source: active.source,
+      });
+      return;
+    } else if (this.snapshot.suggestion || this.snapshot.candidates.length > 0) {
+      this.update({ suggestion: "", candidates: [], activeIndex: 0, source: "none" });
     }
 
     this.cancelPending();
 
     // Instant history check before debounce so repeated prompts appear with 0 ms latency
     if (this.completer.history) {
-      const hit = this.completer.history.match(value);
-      if (hit) {
+      const hits = this.completer.history.matchMany(value, this.completer.getMaxCandidates());
+      if (hits.length > 0) {
+        const candidates: CompletionCandidate[] = hits.map((h) => ({
+          text: h.completion,
+          p0: 1,
+          geoMeanP: 1,
+          source: "history",
+        }));
         this.update({
-          suggestion: hit.completion,
+          suggestion: candidates[0].text,
+          candidates,
+          activeIndex: 0,
           source: "history",
           isGenerating: false,
           lastLatencyMs: 0,
@@ -233,6 +270,34 @@ export class GhostPromptStore {
     }, delay);
   }
 
+  /** Cycles forward to the next candidate (`Alt+]`). Returns the newly active suggestion. */
+  nextCandidate(): string {
+    const list = this.snapshot.candidates;
+    if (list.length <= 1) return this.snapshot.suggestion;
+    const nextIdx = (this.snapshot.activeIndex + 1) % list.length;
+    const next = list[nextIdx];
+    this.update({
+      activeIndex: nextIdx,
+      suggestion: next.text,
+      source: next.source,
+    });
+    return next.text;
+  }
+
+  /** Cycles backward to the previous candidate (`Alt+[`). Returns the newly active suggestion. */
+  prevCandidate(): string {
+    const list = this.snapshot.candidates;
+    if (list.length <= 1) return this.snapshot.suggestion;
+    const prevIdx = (this.snapshot.activeIndex - 1 + list.length) % list.length;
+    const prev = list[prevIdx];
+    this.update({
+      activeIndex: prevIdx,
+      suggestion: prev.text,
+      source: prev.source,
+    });
+    return prev.text;
+  }
+
   /** Accepts the full active suggestion, returns it, and optionally chains the next prediction immediately. */
   accept(): string {
     const accepted = this.snapshot.suggestion;
@@ -240,7 +305,13 @@ export class GhostPromptStore {
     this.cancelPending();
     this.lastValue += accepted;
     this.echoValue = this.lastValue;
-    this.update({ suggestion: "", source: "none", isGenerating: false });
+    this.update({
+      suggestion: "",
+      candidates: [],
+      activeIndex: 0,
+      source: "none",
+      isGenerating: false,
+    });
 
     if (this.chainOnAccept && this.enabled && !this.disposed) {
       this.triggerImmediateChain();
@@ -251,12 +322,27 @@ export class GhostPromptStore {
   /** Accepts only the next word (`Alt+Right` / `Ctrl+Right`), chaining when the last word is consumed. */
   acceptWord(): string {
     if (!this.snapshot.suggestion) return "";
+    const active = this.snapshot.candidates[this.snapshot.activeIndex];
     const { accepted, remaining } = extractNextWord(this.snapshot.suggestion);
     if (!accepted) return "";
     this.lastValue += accepted;
     this.echoValue = this.lastValue;
+
+    const nextCandidates: CompletionCandidate[] = remaining
+      ? [
+          {
+            text: remaining,
+            p0: active?.p0 ?? 1,
+            geoMeanP: active?.geoMeanP ?? 1,
+            source: active?.source ?? "model",
+          },
+        ]
+      : [];
+
     this.update({
       suggestion: remaining,
+      candidates: nextCandidates,
+      activeIndex: 0,
       source: remaining ? this.snapshot.source : "none",
     });
 
@@ -270,8 +356,18 @@ export class GhostPromptStore {
   dismiss(): void {
     this.echoValue = null;
     this.cancelPending();
-    if (this.snapshot.suggestion || this.snapshot.isGenerating) {
-      this.update({ suggestion: "", source: "none", isGenerating: false });
+    if (
+      this.snapshot.suggestion ||
+      this.snapshot.candidates.length > 0 ||
+      this.snapshot.isGenerating
+    ) {
+      this.update({
+        suggestion: "",
+        candidates: [],
+        activeIndex: 0,
+        source: "none",
+        isGenerating: false,
+      });
     }
   }
 
@@ -336,16 +432,43 @@ export class GhostPromptStore {
         onPartial: (partial) => {
           if (this.disposed || seq !== this.requestSeq || controller.signal.aborted) return;
           if (partial.text) {
-            this.update({ suggestion: partial.text, source: "model" });
+            const partialCandidate: CompletionCandidate = {
+              text: partial.text,
+              p0: partial.p0,
+              geoMeanP: partial.geoMeanP,
+              source: "model",
+            };
+            this.update({
+              suggestion: partial.text,
+              candidates: [partialCandidate],
+              activeIndex: 0,
+              source: "model",
+            });
           }
         },
       });
 
       if (this.disposed || seq !== this.requestSeq || controller.signal.aborted) return;
 
+      const candidates =
+        result.candidates && result.candidates.length > 0
+          ? result.candidates
+          : result.text
+            ? [
+                {
+                  text: result.text,
+                  p0: result.p0,
+                  geoMeanP: result.geoMeanP,
+                  source: result.source === "history" ? ("history" as const) : ("model" as const),
+                },
+              ]
+            : [];
+
       this.update({
-        suggestion: result.text,
-        source: result.source,
+        suggestion: candidates[0]?.text ?? "",
+        candidates,
+        activeIndex: 0,
+        source: candidates[0]?.source ?? "none",
         isGenerating: false,
         lastLatencyMs: result.latencyMs,
       });

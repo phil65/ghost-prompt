@@ -2,6 +2,7 @@ import { PromptHistory } from "./history.js";
 import { splitPromptContext, trimCompletion } from "./text.js";
 import type {
   CompleterOptions,
+  CompletionCandidate,
   CompletionProvider,
   CompletionRequest,
   CompletionResult,
@@ -38,6 +39,7 @@ export class PromptCompleter {
   private readonly turn2Thresholds: Thresholds;
   private readonly turn1Thresholds: Thresholds;
   private readonly stopCommaAfterWords: number;
+  private maxCandidates: number;
 
   constructor(options: CompleterOptions = {}) {
     this.provider = options.provider ?? null;
@@ -45,6 +47,7 @@ export class PromptCompleter {
     this.minInputLength = options.minInputLength ?? 4;
     this.maxContextChars = options.maxContextChars ?? 1400;
     this.stopCommaAfterWords = options.stopCommaAfterWords ?? 3;
+    this.maxCandidates = Math.max(1, Math.min(5, options.maxCandidates ?? 1));
     this.turn2Thresholds = { ...DEFAULT_TURN2_THRESHOLDS, ...options.turn2Thresholds };
     this.turn1Thresholds = { ...DEFAULT_TURN1_THRESHOLDS, ...options.turn1Thresholds };
 
@@ -63,6 +66,14 @@ export class PromptCompleter {
 
   setProvider(provider: CompletionProvider | null): void {
     this.provider = provider;
+  }
+
+  getMaxCandidates(): number {
+    return this.maxCandidates;
+  }
+
+  setMaxCandidates(maxCandidates: number): void {
+    this.maxCandidates = Math.max(1, Math.min(5, Math.floor(maxCandidates)));
   }
 
   recordPrompt(prompt: string): void {
@@ -114,12 +125,24 @@ export class PromptCompleter {
       conversationTail && conversationTail.some((t) => t.text.trim().length > 0),
     );
 
+    const requestedCandidates = Math.max(
+      1,
+      Math.min(5, request.maxCandidates ?? this.maxCandidates),
+    );
+
     // 1. Instant local prompt-history match (0 ms, works offline and without WebGPU)
     if (this.history) {
-      const hit = this.history.match(prefix, recentPrompts);
-      if (hit) {
+      const hits = this.history.matchMany(prefix, requestedCandidates, recentPrompts);
+      if (hits.length > 0) {
+        const candidates: CompletionCandidate[] = hits.map((h) => ({
+          text: h.completion,
+          p0: 1,
+          geoMeanP: 1,
+          source: "history",
+        }));
         return {
-          text: hit.completion,
+          text: candidates[0].text,
+          candidates,
           p0: 1,
           geoMeanP: 1,
           source: "history",
@@ -130,13 +153,13 @@ export class PromptCompleter {
 
     // 2. Model completion (if configured and allowed for this turn)
     if (!this.provider) {
-      return { text: "", p0: 0, geoMeanP: 0, source: "none", latencyMs: 0 };
+      return { text: "", candidates: [], p0: 0, geoMeanP: 0, source: "none", latencyMs: 0 };
     }
     if (prefix.trimStart().length < this.minInputLength) {
-      return { text: "", p0: 0, geoMeanP: 0, source: "none", latencyMs: 0 };
+      return { text: "", candidates: [], p0: 0, geoMeanP: 0, source: "none", latencyMs: 0 };
     }
     if (!hasConversation && this.turn1Mode === "history-only") {
-      return { text: "", p0: 0, geoMeanP: 0, source: "none", latencyMs: 0 };
+      return { text: "", candidates: [], p0: 0, geoMeanP: 0, source: "none", latencyMs: 0 };
     }
 
     const tier =
@@ -162,6 +185,7 @@ export class PromptCompleter {
       prefix: framedPrefix,
       staticPrefix: staticPrefix || undefined,
       maxTokens,
+      maxCandidates: requestedCandidates,
       minP0,
       minGeoMeanP,
       stopCommaAfterWords,
@@ -180,6 +204,7 @@ export class PromptCompleter {
     if (raw.aborted || signal?.aborted) {
       return {
         text: "",
+        candidates: [],
         p0: raw.p0,
         geoMeanP: raw.geoMeanP,
         source: "none",
@@ -188,14 +213,45 @@ export class PromptCompleter {
       };
     }
 
-    const cleaned = trimCompletion(raw.text, { stopCommaAfterWords });
-    const passedGate = Boolean(cleaned) && raw.p0 >= minP0 && raw.geoMeanP >= minGeoMeanP;
+    const rawCandidates: CompletionCandidate[] =
+      raw.candidates && raw.candidates.length > 0
+        ? raw.candidates
+        : raw.text
+          ? [
+              {
+                text: raw.text,
+                p0: raw.p0,
+                geoMeanP: raw.geoMeanP,
+                source: raw.source === "history" ? "history" : "model",
+              },
+            ]
+          : [];
 
+    const seen = new Set<string>();
+    const passed: CompletionCandidate[] = [];
+    for (let i = 0; i < rawCandidates.length; i++) {
+      const c = rawCandidates[i];
+      const cleaned = trimCompletion(c.text, { stopCommaAfterWords });
+      if (!cleaned || seen.has(cleaned)) continue;
+
+      // Primary candidate uses full threshold; secondary branches use a softer p0 floor
+      // because probability mass is split across competing first tokens
+      const p0Floor = passed.length === 0 ? minP0 : Math.min(minP0, Math.max(0.1, minP0 * 0.4));
+      const geoFloor = passed.length === 0 ? minGeoMeanP : minGeoMeanP * 0.85;
+      if (c.p0 >= p0Floor && c.geoMeanP >= geoFloor) {
+        seen.add(cleaned);
+        passed.push({ ...c, text: cleaned });
+        if (passed.length >= requestedCandidates) break;
+      }
+    }
+
+    const primary = passed[0];
     return {
-      text: passedGate ? cleaned : "",
-      p0: raw.p0,
-      geoMeanP: raw.geoMeanP,
-      source: passedGate ? raw.source : "none",
+      text: primary?.text ?? "",
+      candidates: passed,
+      p0: primary?.p0 ?? raw.p0,
+      geoMeanP: primary?.geoMeanP ?? raw.geoMeanP,
+      source: primary ? primary.source : "none",
       latencyMs: raw.latencyMs || Math.round(performance.now() - t0),
     };
   }

@@ -16,6 +16,10 @@ export interface AttachGhostPromptOptions extends GhostPromptStoreOptions {
 
 export interface AttachedGhostPrompt {
   readonly store: GhostPromptStore;
+  /** Cycle to the next predicted candidate when `maxCandidates > 1`. */
+  nextCandidate(): void;
+  /** Cycle to the previous predicted candidate when `maxCandidates > 1`. */
+  prevCandidate(): void;
   /** Record a submitted prompt into local history and clear active ghost text. */
   recordPrompt(prompt?: string): void;
   /** Trigger model opt-in loading. */
@@ -54,6 +58,7 @@ const MIRRORED_STYLES = [
  * Keyboard controls:
  * - `Tab`: accept full ghost suggestion
  * - `Alt+ArrowRight` or `Ctrl+ArrowRight`: accept next word
+ * - `Alt+]` / `Alt+[`: cycle between alternative candidates (when `maxCandidates > 1`)
  * - `Escape`: dismiss suggestion
  *
  * Works in plain HTML, Svelte, Vue, Solid, HTMX, or browser extensions with zero dependencies.
@@ -200,6 +205,32 @@ export function attachGhostPrompt(
       return;
     }
 
+    if (
+      event.altKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      (event.key === "]" || event.code === "BracketRight")
+    ) {
+      if (snap.candidates.length > 1) {
+        event.preventDefault();
+        store.nextCandidate();
+      }
+      return;
+    }
+
+    if (
+      event.altKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      (event.key === "[" || event.code === "BracketLeft")
+    ) {
+      if (snap.candidates.length > 1) {
+        event.preventDefault();
+        store.prevCandidate();
+      }
+      return;
+    }
+
     if (event.key === "Escape") {
       event.preventDefault();
       store.dismiss();
@@ -241,6 +272,8 @@ export function attachGhostPrompt(
 
   return {
     store,
+    nextCandidate: () => store.nextCandidate(),
+    prevCandidate: () => store.prevCandidate(),
     recordPrompt(prompt?: string) {
       store.recordPrompt(prompt ?? textarea.value);
     },

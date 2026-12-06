@@ -38,6 +38,10 @@ export interface UseGhostPromptResult extends GhostPromptSnapshot {
   accept: () => string;
   /** Accept next word of active ghost suggestion. */
   acceptWord: () => string;
+  /** Cycle to the next predicted candidate when `maxCandidates > 1`. */
+  nextCandidate: () => void;
+  /** Cycle to the previous predicted candidate when `maxCandidates > 1`. */
+  prevCandidate: () => void;
   /** Dismiss active ghost suggestion. */
   dismiss: () => void;
   /** Record submitted prompt into local history. */
@@ -80,6 +84,7 @@ export function useGhostPrompt(options: UseGhostPromptOptions): UseGhostPromptRe
         turn2Thresholds: options.turn2Thresholds,
         turn1Thresholds: options.turn1Thresholds,
         stopCommaAfterWords: options.stopCommaAfterWords,
+        maxCandidates: options.maxCandidates,
         debounceMs: options.debounceMs,
         wordBoundaryDebounceMs: options.wordBoundaryDebounceMs,
         chainOnAccept: options.chainOnAccept,
@@ -99,6 +104,13 @@ export function useGhostPrompt(options: UseGhostPromptOptions): UseGhostPromptRe
       store.setEnabled(options.enabled);
     }
   }, [store, options.enabled]);
+
+  // Sync maxCandidates option
+  useEffect(() => {
+    if (options.maxCandidates !== undefined) {
+      store.setMaxCandidates(options.maxCandidates);
+    }
+  }, [store, options.maxCandidates]);
 
   // StrictMode-safe deferred unmount disposal
   const mountedRef = useRef(0);
@@ -161,6 +173,8 @@ export function useGhostPrompt(options: UseGhostPromptOptions): UseGhostPromptRe
     return accepted;
   }, [store]);
 
+  const nextCandidate = useCallback(() => store.nextCandidate(), [store]);
+  const prevCandidate = useCallback(() => store.prevCandidate(), [store]);
   const dismiss = useCallback(() => store.dismiss(), [store]);
 
   const recordPrompt = useCallback(
@@ -171,19 +185,40 @@ export function useGhostPrompt(options: UseGhostPromptOptions): UseGhostPromptRe
   const onKeyDown = useCallback(
     (event: KeyboardEvent<HTMLTextAreaElement | HTMLInputElement>) => {
       if (composingRef.current || event.nativeEvent?.isComposing) return;
-      if (!store.getSnapshot().suggestion) return;
+      const snap = store.getSnapshot();
+      if (!snap.suggestion) return;
       if (event.key === "Tab" && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
         event.preventDefault();
         accept();
       } else if (event.key === "ArrowRight" && (event.altKey || event.ctrlKey) && !event.metaKey) {
         event.preventDefault();
         acceptWord();
+      } else if (
+        event.altKey &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        (event.key === "]" || event.code === "BracketRight")
+      ) {
+        if (snap.candidates.length > 1) {
+          event.preventDefault();
+          nextCandidate();
+        }
+      } else if (
+        event.altKey &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        (event.key === "[" || event.code === "BracketLeft")
+      ) {
+        if (snap.candidates.length > 1) {
+          event.preventDefault();
+          prevCandidate();
+        }
       } else if (event.key === "Escape") {
         event.preventDefault();
         dismiss();
       }
     },
-    [store, accept, acceptWord, dismiss],
+    [store, accept, acceptWord, nextCandidate, prevCandidate, dismiss],
   );
 
   return {
@@ -193,6 +228,8 @@ export function useGhostPrompt(options: UseGhostPromptOptions): UseGhostPromptRe
     onCompositionEnd,
     accept,
     acceptWord,
+    nextCandidate,
+    prevCandidate,
     dismiss,
     recordPrompt,
     checkSupport: () => store.checkSupport(),

@@ -27,6 +27,7 @@ export {
 export {
   extractNextWord,
   formatPromptContext,
+  selectTypeaheadCandidates,
   sliceTypeahead,
   splitPromptContext,
   trimCompletion,
@@ -36,6 +37,7 @@ export {
 export {
   MODEL_PRESETS,
   type CompleterOptions,
+  type CompletionCandidate,
   type CompletionPartial,
   type CompletionProvider,
   type CompletionRequest,

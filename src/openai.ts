@@ -1,4 +1,5 @@
 import type {
+  CompletionCandidate,
   CompletionProvider,
   CompletionRequest,
   CompletionResult,
@@ -29,6 +30,7 @@ export interface OpenAICompatibleOptions {
 }
 
 interface OpenAICompletionChoice {
+  index?: number;
   text?: string;
   logprobs?: {
     token_logprobs?: Array<number | null>;
@@ -76,13 +78,23 @@ async function consumeSseStream(
   body: ReadableStream<Uint8Array>,
   mode: "completions" | "infill",
   request: CompletionRequest,
-): Promise<{ text: string; logprobs: number[]; aborted: boolean }> {
+): Promise<{
+  branches: Array<{ text: string; logprobs: number[] }>;
+  aborted: boolean;
+}> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
-  let text = "";
-  const logprobs: number[] = [];
-  let tokenCount = 0;
+  const branches = new Map<number, { text: string; logprobs: number[]; tokens: number }>();
+
+  const getBranch = (idx: number) => {
+    let b = branches.get(idx);
+    if (!b) {
+      b = { text: "", logprobs: [], tokens: 0 };
+      branches.set(idx, b);
+    }
+    return b;
+  };
 
   const onAbort = () => {
     void reader.cancel().catch(() => {});
@@ -92,7 +104,7 @@ async function consumeSseStream(
   try {
     while (true) {
       if (request.signal?.aborted) {
-        return { text: "", logprobs, aborted: true };
+        return { branches: [], aborted: true };
       }
       const { value, done } = await reader.read();
       if (done) break;
@@ -114,44 +126,52 @@ async function consumeSseStream(
           continue;
         }
 
-        let delta = "";
-        let chunkLps: number[] = [];
-
         if (mode === "infill") {
-          delta = parsed.content ?? "";
-          chunkLps = extractInfillLogprobs(parsed);
-        } else {
-          const choice = parsed.choices?.[0];
-          delta = choice?.text ?? "";
-          chunkLps = (choice?.logprobs?.token_logprobs ?? []).filter(
+          const b = getBranch(0);
+          const delta = parsed.content ?? "";
+          const chunkLps = extractInfillLogprobs(parsed);
+          if (chunkLps.length > 0) b.logprobs.push(...chunkLps);
+          if (delta) {
+            b.text += delta;
+            b.tokens += Math.max(1, chunkLps.length);
+            const { p0, geoMeanP } = summarizeLogprobs(b.logprobs);
+            request.onPartial?.({ text: b.text, p0, geoMeanP, tokensGenerated: b.tokens });
+          }
+          if (parsed.stop) {
+            return {
+              branches: [{ text: b.text, logprobs: b.logprobs }],
+              aborted: false,
+            };
+          }
+          continue;
+        }
+
+        for (const choice of parsed.choices ?? []) {
+          const idx = choice.index ?? 0;
+          const b = getBranch(idx);
+          const delta = choice.text ?? "";
+          const chunkLps = (choice.logprobs?.token_logprobs ?? []).filter(
             (v): v is number => typeof v === "number",
           );
-        }
-
-        if (chunkLps.length > 0) {
-          logprobs.push(...chunkLps);
-        }
-        if (delta) {
-          text += delta;
-          tokenCount += Math.max(1, chunkLps.length);
-          const { p0, geoMeanP } = summarizeLogprobs(logprobs);
-          request.onPartial?.({
-            text,
-            p0,
-            geoMeanP,
-            tokensGenerated: tokenCount,
-          });
-        }
-
-        if (mode === "infill" && parsed.stop) {
-          return { text, logprobs, aborted: false };
+          if (chunkLps.length > 0) b.logprobs.push(...chunkLps);
+          if (delta) {
+            b.text += delta;
+            b.tokens += Math.max(1, chunkLps.length);
+            if (idx === 0) {
+              const { p0, geoMeanP } = summarizeLogprobs(b.logprobs);
+              request.onPartial?.({ text: b.text, p0, geoMeanP, tokensGenerated: b.tokens });
+            }
+          }
         }
       }
     }
 
+    const ordered = [...branches.entries()]
+      .sort((a, b) => a[0] - b[0])
+      .map(([, b]) => ({ text: b.text, logprobs: b.logprobs }));
+
     return {
-      text: request.signal?.aborted ? "" : text,
-      logprobs,
+      branches: request.signal?.aborted ? [] : ordered,
       aborted: Boolean(request.signal?.aborted),
     };
   } finally {
@@ -219,6 +239,7 @@ export class OpenAICompatibleProvider implements CompletionProvider {
           ? `${this.baseUrl}/completions`
           : `${this.baseUrl}/v1/completions`;
 
+    const n = Math.max(1, Math.min(5, request.maxCandidates ?? 1));
     const payload =
       this.mode === "infill"
         ? {
@@ -234,7 +255,8 @@ export class OpenAICompatibleProvider implements CompletionProvider {
             model: this.model,
             prompt: request.prefix,
             max_tokens: request.maxTokens ?? 10,
-            temperature: 0,
+            n,
+            temperature: n > 1 ? 0.35 : 0,
             stop: this.stop,
             logprobs: 1,
             stream: useStream,
@@ -254,12 +276,19 @@ export class OpenAICompatibleProvider implements CompletionProvider {
       const contentType = resp.headers.get("content-type") ?? "";
       if (useStream && resp.body && contentType.includes("text/event-stream")) {
         const streamed = await consumeSseStream(resp.body, this.mode, request);
-        const { p0, geoMeanP } = summarizeLogprobs(streamed.logprobs);
+        const candidates: CompletionCandidate[] = streamed.branches
+          .filter((b) => b.text.length > 0)
+          .map((b) => {
+            const { p0, geoMeanP } = summarizeLogprobs(b.logprobs);
+            return { text: b.text, p0, geoMeanP, source: "model" };
+          });
+        const primary = candidates[0];
         return {
-          text: streamed.text,
-          p0,
-          geoMeanP,
-          source: !streamed.aborted && streamed.text ? "model" : "none",
+          text: primary?.text ?? "",
+          candidates,
+          p0: primary?.p0 ?? 0,
+          geoMeanP: primary?.geoMeanP ?? 0,
+          source: !streamed.aborted && primary ? "model" : "none",
           latencyMs: Math.round(performance.now() - t0),
           aborted: streamed.aborted || undefined,
         };
@@ -269,8 +298,12 @@ export class OpenAICompatibleProvider implements CompletionProvider {
         const data = (await resp.json()) as LlamaInfillResponse;
         const text = data.content ?? "";
         const { p0, geoMeanP } = summarizeLogprobs(extractInfillLogprobs(data));
+        const candidates: CompletionCandidate[] = text
+          ? [{ text, p0, geoMeanP, source: "model" }]
+          : [];
         return {
           text,
+          candidates,
           p0,
           geoMeanP,
           source: text ? "model" : "none",
@@ -279,18 +312,24 @@ export class OpenAICompatibleProvider implements CompletionProvider {
       }
 
       const data = (await resp.json()) as OpenAICompletionResponse;
-      const choice = data.choices?.[0];
-      const text = choice?.text ?? "";
-      const lps = (choice?.logprobs?.token_logprobs ?? []).filter(
-        (v): v is number => typeof v === "number",
-      );
-      const { p0, geoMeanP } = summarizeLogprobs(lps);
+      const candidates: CompletionCandidate[] = [];
+      for (const choice of data.choices ?? []) {
+        const text = choice.text ?? "";
+        if (!text) continue;
+        const lps = (choice.logprobs?.token_logprobs ?? []).filter(
+          (v): v is number => typeof v === "number",
+        );
+        const { p0, geoMeanP } = summarizeLogprobs(lps);
+        candidates.push({ text, p0, geoMeanP, source: "model" });
+      }
+      const primary = candidates[0];
 
       return {
-        text,
-        p0,
-        geoMeanP,
-        source: text ? "model" : "none",
+        text: primary?.text ?? "",
+        candidates,
+        p0: primary?.p0 ?? 0,
+        geoMeanP: primary?.geoMeanP ?? 0,
+        source: primary ? "model" : "none",
         latencyMs: Math.round(performance.now() - t0),
       };
     } catch (err) {

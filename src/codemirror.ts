@@ -33,6 +33,10 @@ export interface GhostPromptExtensionHandle {
   readonly extension: Extension;
   /** Underlying reactive store instance. */
   readonly store: GhostPromptStore;
+  /** Cycle to the next predicted candidate when `maxCandidates > 1`. */
+  nextCandidate(): void;
+  /** Cycle to the previous predicted candidate when `maxCandidates > 1`. */
+  prevCandidate(): void;
   /** Check WebGPU / provider support. */
   checkSupport(): Promise<boolean>;
   /** Opt in and load/download the configured model provider. */
@@ -88,6 +92,7 @@ class GhostTextWidget extends WidgetType {
  * Keyboard controls:
  * - `Tab`: accept full ghost suggestion
  * - `Alt+ArrowRight` or `Ctrl+ArrowRight`: accept next word
+ * - `Alt+]` / `Alt+[`: cycle between alternative candidates (when `maxCandidates > 1`)
  * - `Escape`: dismiss suggestion
  */
 export function createGhostPromptExtension(
@@ -226,6 +231,22 @@ export function createGhostPromptExtension(
     return true;
   };
 
+  const cycleNext = (view: EditorView): boolean => {
+    if (view.composing) return false;
+    if (store.getSnapshot().candidates.length <= 1) return false;
+    store.nextCandidate();
+    view.dispatch({ effects: setGhostTextEffect.of(store.getSnapshot().suggestion) });
+    return true;
+  };
+
+  const cyclePrev = (view: EditorView): boolean => {
+    if (view.composing) return false;
+    if (store.getSnapshot().candidates.length <= 1) return false;
+    store.prevCandidate();
+    view.dispatch({ effects: setGhostTextEffect.of(store.getSnapshot().suggestion) });
+    return true;
+  };
+
   const dismiss = (view: EditorView): boolean => {
     if (!store.getSnapshot().suggestion) return false;
     store.dismiss();
@@ -233,9 +254,25 @@ export function createGhostPromptExtension(
     return true;
   };
 
-  const blurDismiss = EditorView.domEventHandlers({
+  const domHandlers = EditorView.domEventHandlers({
     blur: () => {
       store.dismiss();
+      return false;
+    },
+    keydown: (event, view) => {
+      if (view.composing || event.isComposing) return false;
+      if (!event.altKey || event.ctrlKey || event.metaKey) return false;
+      if (event.code === "BracketRight" || event.key === "]") {
+        if (cycleNext(view)) {
+          event.preventDefault();
+          return true;
+        }
+      } else if (event.code === "BracketLeft" || event.key === "[") {
+        if (cyclePrev(view)) {
+          event.preventDefault();
+          return true;
+        }
+      }
       return false;
     },
   });
@@ -244,12 +281,14 @@ export function createGhostPromptExtension(
     ghostTextField,
     ghostDecorations,
     syncPlugin,
-    blurDismiss,
+    domHandlers,
     Prec.highest(
       keymap.of([
         { key: "Tab", run: acceptFull },
         { key: "Alt-ArrowRight", run: acceptNextWord },
         { key: "Ctrl-ArrowRight", run: acceptNextWord },
+        { key: "Alt-]", run: cycleNext },
+        { key: "Alt-[", run: cyclePrev },
         { key: "Escape", run: dismiss },
       ]),
     ),
@@ -258,6 +297,8 @@ export function createGhostPromptExtension(
   return {
     extension,
     store,
+    nextCandidate: () => store.nextCandidate(),
+    prevCandidate: () => store.prevCandidate(),
     checkSupport: () => store.checkSupport(),
     loadModel: () => store.loadModel(),
     prewarm: () => store.prewarm(options.getConversationTail?.(), options.getContextHints?.()),

@@ -9,7 +9,7 @@ import {
   env,
 } from "@huggingface/transformers";
 import { computeHealPlan, logSoftmaxAt, topKIndices, type HealPlan } from "./healing.js";
-import type { CompletionResult, LoadProgress } from "./types.js";
+import type { CompletionCandidate, CompletionResult, LoadProgress } from "./types.js";
 import type { WorkerInboundMessage, WorkerOutboundMessage } from "./webgpu.js";
 
 interface WorkerScope {
@@ -338,12 +338,435 @@ function isTokenPrefixAligned(fullIds: readonly number[], prefixIds: readonly nu
   return true;
 }
 
+interface BranchSeed {
+  tokenId: number;
+  prob: number;
+  logProb: number;
+  decoded: string;
+}
+
+/**
+ * Captures top-K distinct word-boundary-healed first tokens during the step-0 prefill pass
+ * for batched multi-candidate decoding.
+ */
+class BranchCaptureProcessor extends LogitsProcessor {
+  private readonly tokenizer: TokenizerLike;
+  private readonly heal: HealPlan | null;
+  private readonly maxBranches: number;
+  private readonly minBranchProb: number;
+  private readonly captureStop: InterruptableStoppingCriteria;
+  private step = 0;
+  private healedFullWord = false;
+  readonly branches: BranchSeed[] = [];
+  readonly replayedPrefixIds: number[] = [];
+
+  constructor(
+    tok: TokenizerLike,
+    heal: HealPlan | null,
+    maxBranches: number,
+    captureStop: InterruptableStoppingCriteria,
+    minBranchProb = 0.1,
+  ) {
+    super();
+    this.tokenizer = tok;
+    this.heal = heal;
+    this.maxBranches = maxBranches;
+    this.captureStop = captureStop;
+    this.minBranchProb = minBranchProb;
+  }
+
+  _call(_inputIds: bigint[][], logits: Tensor): Tensor {
+    const data = logits.data as Float32Array;
+    const stepIdx = this.step++;
+
+    if (stepIdx === 0 && this.heal) {
+      const outcome = this.captureTopMatching(data, this.heal.tail);
+      if (outcome === "captured") {
+        this.healedFullWord = true;
+        this.captureStop.interrupt();
+        return logits;
+      }
+      if (outcome === "replay_exact") {
+        // Complete word (e.g. "can" with no trailing space): replay exact tail token
+        // and branch on the following word at step 1.
+        this.healedFullWord = true;
+        return logits;
+      }
+      // Compound multi-token fallback: replay first popped token
+      const forced = this.heal.fallbackIds[0];
+      this.replayedPrefixIds.push(forced);
+      for (let i = 0; i < data.length; i++) {
+        if (i !== forced) data[i] = -Infinity;
+      }
+      return logits;
+    }
+
+    if (this.heal && !this.healedFullWord && stepIdx < this.heal.fallbackIds.length) {
+      const isLast = stepIdx === this.heal.fallbackIds.length - 1;
+      if (isLast) {
+        const lastTail = this.tokenizer.decode([this.heal.fallbackIds[stepIdx]], {
+          skip_special_tokens: false,
+        });
+        const outcome = this.captureTopMatching(data, lastTail);
+        if (outcome === "captured") {
+          this.healedFullWord = true;
+          this.captureStop.interrupt();
+          return logits;
+        }
+        if (outcome === "replay_exact") {
+          this.healedFullWord = true;
+          return logits;
+        }
+      }
+      const forced = this.heal.fallbackIds[stepIdx];
+      this.replayedPrefixIds.push(forced);
+      for (let i = 0; i < data.length; i++) {
+        if (i !== forced) data[i] = -Infinity;
+      }
+      return logits;
+    }
+
+    // Unhealed or post-exact-word step: capture top-K distinct tokens directly and stop Pass 1
+    this.captureTopMatching(data, "");
+    this.captureStop.interrupt();
+    return logits;
+  }
+
+  private captureTopMatching(
+    data: Float32Array,
+    prefix: string,
+  ): "captured" | "replay_exact" | "none" {
+    const top = topKIndices(data, 512);
+    const matching: number[] = [];
+    for (const [, id] of top) {
+      const dec = this.tokenizer.decode([id], { skip_special_tokens: false });
+      if (!prefix || dec.startsWith(prefix)) {
+        matching.push(id);
+      }
+    }
+    if (matching.length === 0) return "none";
+
+    // Mask non-matching logits so logSoftmax reflects conditional branch probability
+    const allowed = new Set(matching);
+    for (let i = 0; i < data.length; i++) {
+      if (!allowed.has(i)) data[i] = -Infinity;
+    }
+
+    const seenKeys = new Set<string>();
+    const eos = this.tokenizer.eos_token_id;
+    const prefixHasWord = prefix.trim().length > 0;
+    for (const id of matching) {
+      if (eos !== undefined && eos !== null && id === eos) continue;
+      const { prob, logProb } = logSoftmaxAt(data, id);
+      if (this.branches.length > 0 && prob < this.minBranchProb) break;
+      const dec = this.tokenizer.decode([id], { skip_special_tokens: true });
+      const rest = prefix && dec.startsWith(prefix) ? dec.slice(prefix.length) : dec;
+      const isExactWord = prefixHasWord && dec === prefix;
+      if (!rest.trim() && !isExactWord) continue;
+      // Encourage genuinely distinct alternatives (avoid whitespace/case duplicates of the same word)
+      const dedupKey = isExactWord ? "\0EXACT" : rest.trim().toLowerCase();
+      if (seenKeys.has(dedupKey)) continue;
+      seenKeys.add(dedupKey);
+      this.branches.push({ tokenId: id, prob, logProb, decoded: dec });
+      if (this.branches.length >= this.maxBranches) break;
+    }
+
+    if (this.branches.length === 0) return "none";
+
+    // If the user typed a finished word without a trailing space (e.g. "can") and only the
+    // exact word token passed the probability bar, replay it so we branch on the next word.
+    if (prefixHasWord && this.branches.length === 1 && this.branches[0].decoded === prefix) {
+      const exactId = this.branches[0].tokenId;
+      this.branches.length = 0;
+      this.replayedPrefixIds.push(exactId);
+      for (let i = 0; i < data.length; i++) {
+        if (i !== exactId) data[i] = -Infinity;
+      }
+      return "replay_exact";
+    }
+
+    return "captured";
+  }
+}
+
+/** Records exact per-branch greedy token probabilities across a `batch_size = K` decode pass. */
+class BatchLogprobProcessor extends LogitsProcessor {
+  readonly branchSteps: RecordedStep[][];
+  private readonly batchSize: number;
+  private readonly onBranch0Step?: (steps: RecordedStep[]) => void;
+
+  constructor(batchSize: number, onBranch0Step?: (steps: RecordedStep[]) => void) {
+    super();
+    this.batchSize = batchSize;
+    this.branchSteps = Array.from({ length: batchSize }, () => []);
+    this.onBranch0Step = onBranch0Step;
+  }
+
+  _call(_inputIds: bigint[][], logits: Tensor): Tensor {
+    const data = logits.data as Float32Array;
+    const vocabSize = Math.floor(data.length / this.batchSize);
+
+    for (let b = 0; b < this.batchSize; b++) {
+      const row = data.subarray(b * vocabSize, (b + 1) * vocabSize);
+      let bestId = 0;
+      let bestVal = -Infinity;
+      for (let i = 0; i < vocabSize; i++) {
+        if (row[i] > bestVal) {
+          bestVal = row[i];
+          bestId = i;
+        }
+      }
+      const { prob, logProb } = logSoftmaxAt(row, bestId);
+      this.branchSteps[b].push({ tokenId: bestId, prob, logProb, isReplay: false });
+    }
+
+    this.onBranch0Step?.(this.branchSteps[0]);
+    return logits;
+  }
+}
+
+async function tileCacheForBatch(cache: DynamicCache, batchSize: number): Promise<DynamicCache> {
+  const entriesObj: Record<string, Tensor> = Object.create(null);
+  for (const key of Object.keys(cache)) {
+    const tensor = cache[key] as Tensor & {
+      ort_tensor?: { getData(): Promise<SnapshotEntry["data"]> };
+    };
+    const src = tensor.ort_tensor?.getData
+      ? await tensor.ort_tensor.getData()
+      : (tensor.data as SnapshotEntry["data"]);
+    const Ctor = src.constructor as new (len: number) => SnapshotEntry["data"];
+    const tiled = new Ctor(src.length * batchSize);
+    for (let b = 0; b < batchSize; b++) {
+      (tiled as unknown as { set(arr: ArrayLike<number | bigint>, offset: number): void }).set(
+        src as unknown as ArrayLike<number | bigint>,
+        b * src.length,
+      );
+    }
+    const dims = [...tensor.dims];
+    dims[0] = batchSize;
+    entriesObj[key] = new Tensor(tensor.type, tiled, dims);
+  }
+  return new DynamicCache(entriesObj);
+}
+
+async function handleCompleteMulti(
+  reqId: number,
+  payload: {
+    prompt: string;
+    staticPrefix?: string;
+    maxTokens: number;
+    maxCandidates: number;
+    streamPartials: boolean;
+  },
+): Promise<CompletionResult> {
+  const tok = tokenizer!;
+  const m = model!;
+  if (activeStop) activeStop.interrupt();
+  const stop = new InterruptableStoppingCriteria();
+  activeStop = stop;
+
+  const rawInputs = tok(payload.prompt);
+  const fullIds = Array.from(rawInputs.input_ids.data as Iterable<number | bigint>, Number);
+  const heal = computeHealPlan(fullIds, (ids) => tok.decode(ids, { skip_special_tokens: false }));
+  const trimmedIds = heal ? heal.trimmedIds : fullIds;
+
+  let workingCache: DynamicCache | null = null;
+  if (payload.staticPrefix) {
+    const snap = await ensureStaticSnapshot(payload.staticPrefix);
+    if (snap && isTokenPrefixAligned(trimmedIds, snap.tokenIds)) {
+      workingCache = cloneSnapshotToDynamicCache(snap);
+    }
+  }
+  const branchBaseCache = workingCache ?? new DynamicCache();
+
+  const t0 = performance.now();
+  let batchCache: DynamicCache | null = null;
+  let baseCacheDisposed = false;
+  try {
+    // Pass 1: prefill up to the word boundary & capture top-K distinct first tokens
+    const captureStop = new InterruptableStoppingCriteria();
+    const capture = new BranchCaptureProcessor(tok, heal, payload.maxCandidates, captureStop);
+    const captureList = new LogitsProcessorList();
+    captureList.push(capture);
+
+    const step1NewTokens = heal ? heal.poppedCount + 1 : 1;
+    await m.generate({
+      input_ids: new Tensor("int64", BigInt64Array.from(trimmedIds.map(BigInt)), [
+        1,
+        trimmedIds.length,
+      ]),
+      attention_mask: new Tensor(
+        "int64",
+        BigInt64Array.from(Array(trimmedIds.length).fill(1n)),
+        [1, trimmedIds.length],
+      ),
+      past_key_values: branchBaseCache,
+      max_new_tokens: step1NewTokens,
+      do_sample: false,
+      logits_processor: captureList,
+      stopping_criteria: [stop, captureStop],
+    });
+
+    if (stop.interrupted || capture.branches.length === 0) {
+      return {
+        text: "",
+        candidates: [],
+        p0: 0,
+        geoMeanP: 0,
+        source: "none",
+        latencyMs: Math.round(performance.now() - t0),
+        aborted: stop.interrupted,
+      };
+    }
+
+    const branches = capture.branches;
+    const K = branches.length;
+    const baseSeqLen = branchBaseCache.get_seq_length();
+
+    // Expand the base cache from batch=1 to batch=K, then immediately free the batch=1 GPU buffers
+    batchCache = await tileCacheForBatch(branchBaseCache, K);
+    await branchBaseCache.dispose();
+    baseCacheDisposed = true;
+
+    const remainingTokens = Math.max(1, payload.maxTokens - 1);
+    const batchProc = new BatchLogprobProcessor(
+      K,
+      payload.streamPartials
+        ? (b0Steps) => {
+            if (stop.interrupted) return;
+            const steps: RecordedStep[] = [
+              ...capture.replayedPrefixIds.map((id) => ({
+                tokenId: id,
+                prob: 1,
+                logProb: 0,
+                isReplay: true,
+              })),
+              {
+                tokenId: branches[0].tokenId,
+                prob: branches[0].prob,
+                logProb: branches[0].logProb,
+                isReplay: false,
+              },
+              ...b0Steps,
+            ];
+            const summary = summarizeSteps(tok, steps, heal?.tail ?? null);
+            if (summary.newTokenCount >= 2 && summary.text.length > 0) {
+              workerSelf.postMessage({
+                id: reqId,
+                event: "partial",
+                partial: {
+                  text: summary.text,
+                  p0: summary.p0,
+                  geoMeanP: summary.geoMeanP,
+                  tokensGenerated: summary.newTokenCount,
+                },
+              });
+            }
+          }
+        : undefined,
+    );
+    const batchLpList = new LogitsProcessorList();
+    batchLpList.push(batchProc);
+
+    // Pass 2: decode all K branches in parallel in a single batched pass
+    const bInputIds = new Tensor(
+      "int64",
+      BigInt64Array.from(branches.map((b) => BigInt(b.tokenId))),
+      [K, 1],
+    );
+    const bMask = new Tensor(
+      "int64",
+      BigInt64Array.from(Array(K * (baseSeqLen + 1)).fill(1n)),
+      [K, baseSeqLen + 1],
+    );
+
+    await m.generate({
+      input_ids: bInputIds,
+      attention_mask: bMask,
+      past_key_values: batchCache,
+      max_new_tokens: remainingTokens,
+      do_sample: false,
+      logits_processor: batchLpList,
+      stopping_criteria: [stop],
+    });
+
+    const latencyMs = Math.round(performance.now() - t0);
+    if (stop.interrupted) {
+      return {
+        text: "",
+        candidates: [],
+        p0: 0,
+        geoMeanP: 0,
+        source: "none",
+        latencyMs,
+        aborted: true,
+      };
+    }
+
+    const candidates: CompletionCandidate[] = [];
+    for (let b = 0; b < K; b++) {
+      const steps: RecordedStep[] = [
+        ...capture.replayedPrefixIds.map((id) => ({
+          tokenId: id,
+          prob: 1,
+          logProb: 0,
+          isReplay: true,
+        })),
+        {
+          tokenId: branches[b].tokenId,
+          prob: branches[b].prob,
+          logProb: branches[b].logProb,
+          isReplay: false,
+        },
+        ...batchProc.branchSteps[b],
+      ];
+      const summary = summarizeSteps(tok, steps, heal?.tail ?? null);
+      if (summary.text) {
+        candidates.push({
+          text: summary.text,
+          p0: summary.p0,
+          geoMeanP: summary.geoMeanP,
+          source: "model",
+        });
+      }
+    }
+
+    const primary = candidates[0];
+    return {
+      text: primary?.text ?? "",
+      candidates,
+      p0: primary?.p0 ?? 0,
+      geoMeanP: primary?.geoMeanP ?? 0,
+      source: primary ? "model" : "none",
+      latencyMs,
+      aborted: false,
+    };
+  } finally {
+    if (!baseCacheDisposed) await branchBaseCache.dispose();
+    if (batchCache) await batchCache.dispose();
+    if (activeStop === stop) activeStop = null;
+  }
+}
+
 async function handleComplete(
   reqId: number,
-  payload: { prompt: string; staticPrefix?: string; maxTokens: number; streamPartials: boolean },
+  payload: {
+    prompt: string;
+    staticPrefix?: string;
+    maxTokens: number;
+    maxCandidates?: number;
+    streamPartials: boolean;
+  },
 ): Promise<CompletionResult> {
   if (!model || !tokenizer) {
     throw new Error("Worker model is not initialized.");
+  }
+
+  if ((payload.maxCandidates ?? 1) > 1) {
+    return handleCompleteMulti(reqId, {
+      ...payload,
+      maxCandidates: Math.min(5, payload.maxCandidates ?? 1),
+    });
   }
 
   if (activeStop) activeStop.interrupt();

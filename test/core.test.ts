@@ -11,6 +11,7 @@ import {
   fetchModelCatalog,
   formatPromptContext,
   logSoftmaxAt,
+  selectTypeaheadCandidates,
   sliceTypeahead,
   splitPromptContext,
   topKIndices,
@@ -642,5 +643,212 @@ describe("model catalog & HF discovery", () => {
       ["onnx-community/LFM2-700M-ONNX", 496, true],
       ["onnx-community/NewMini-400M-ONNX", 310, false],
     ]);
+  });
+});
+
+describe("multi-candidate predictions (opt-in)", () => {
+  test("PromptHistory.matchMany returns ranked distinct suffixes", () => {
+    const history = new PromptHistory({ storageKey: null });
+    history.record("commit and push to main");
+    history.record("commit and push to main");
+    history.record("commit and push to main");
+    history.record("commit and tag v0.3.0");
+    history.record("commit and open a PR");
+
+    const matches = history.matchMany("commit and ", 3);
+    expect(matches.map((m) => m.completion)).toEqual(["push to main", "open a PR", "tag v0.3.0"]);
+    expect(history.match("commit and ")?.completion).toBe("push to main");
+  });
+
+  test("selectTypeaheadCandidates switches cleanly to matching secondary candidate", () => {
+    const cands = [
+      { text: "add a unit test", p0: 0.55, geoMeanP: 0.7, source: "model" as const },
+      { text: "explain the fix", p0: 0.25, geoMeanP: 0.65, source: "model" as const },
+      { text: "explain why it broke", p0: 0.15, geoMeanP: 0.6, source: "model" as const },
+    ];
+
+    // Typing "ex" while candidate 0 ("add a unit test") is active switches to candidates 1 & 2
+    const next = selectTypeaheadCandidates("can you ex", "can you ", cands, 0);
+    expect(next).not.toBeNull();
+    expect(next!.candidates.map((c) => c.text)).toEqual(["plain the fix", "plain why it broke"]);
+    expect(next!.activeIndex).toBe(0);
+
+    // Non-matching typing returns null
+    expect(selectTypeaheadCandidates("can you zz", "can you ", cands, 0)).toBeNull();
+  });
+
+  test("PromptCompleter deduplicates, trims, and confidence-gates multi-candidate output", async () => {
+    let seenMaxCandidates: number | undefined;
+    const provider: CompletionProvider = {
+      id: "multi-mock",
+      async isSupported() {
+        return { supported: true };
+      },
+      async load() {},
+      async complete(req) {
+        seenMaxCandidates = req.maxCandidates;
+        return {
+          text: "add a unit test.\nUser: extra",
+          p0: 0.55,
+          geoMeanP: 0.72,
+          source: "model",
+          latencyMs: 30,
+          candidates: [
+            { text: "add a unit test.\nUser: extra", p0: 0.55, geoMeanP: 0.72, source: "model" },
+            { text: "add a unit test.", p0: 0.4, geoMeanP: 0.7, source: "model" }, // duplicate after trim
+            { text: "explain the fix?", p0: 0.22, geoMeanP: 0.64, source: "model" }, // passes secondary floor
+            { text: "hallucinated low conf", p0: 0.04, geoMeanP: 0.2, source: "model" }, // gated out
+          ],
+        };
+      },
+      async dispose() {},
+    };
+
+    const completer = new PromptCompleter({
+      provider,
+      history: { storageKey: null },
+      maxCandidates: 3,
+    });
+    const res = await completer.complete({
+      prefix: "can you ",
+      conversationTail: [{ role: "assistant", text: "Fixed auth." }],
+    });
+
+    expect(seenMaxCandidates).toBe(3);
+    expect(res.text).toBe("add a unit test.");
+    expect(res.candidates?.map((c) => c.text)).toEqual(["add a unit test.", "explain the fix?"]);
+  });
+
+  test("GhostPromptStore cycles candidates and performs 0 ms multi-candidate typeahead", async () => {
+    let calls = 0;
+    const provider: CompletionProvider = {
+      id: "store-multi",
+      async isSupported() {
+        return { supported: true };
+      },
+      async load() {},
+      async complete() {
+        calls++;
+        return {
+          text: "add a unit test",
+          p0: 0.6,
+          geoMeanP: 0.75,
+          source: "model",
+          latencyMs: 12,
+          candidates: [
+            { text: "add a unit test", p0: 0.6, geoMeanP: 0.75, source: "model" },
+            { text: "explain the fix", p0: 0.25, geoMeanP: 0.68, source: "model" },
+            { text: "check edge cases", p0: 0.15, geoMeanP: 0.64, source: "model" },
+          ],
+        };
+      },
+      async dispose() {},
+    };
+
+    const store = new GhostPromptStore({
+      provider,
+      history: { storageKey: null },
+      maxCandidates: 3,
+      debounceMs: 10,
+      wordBoundaryDebounceMs: 5,
+    });
+    await store.loadModel();
+
+    store.updateInput("can you ", {
+      conversationTail: [{ role: "assistant", text: "Fixed auth." }],
+    });
+    await new Promise((r) => setTimeout(r, 40));
+
+    expect(calls).toBe(1);
+    expect(store.getSnapshot().suggestion).toBe("add a unit test");
+    expect(store.getSnapshot().candidates).toHaveLength(3);
+    expect(store.getSnapshot().activeIndex).toBe(0);
+
+    // Cycle forward and backward with wrap-around
+    store.nextCandidate();
+    expect(store.getSnapshot().suggestion).toBe("explain the fix");
+    expect(store.getSnapshot().activeIndex).toBe(1);
+
+    store.nextCandidate();
+    expect(store.getSnapshot().suggestion).toBe("check edge cases");
+    expect(store.getSnapshot().activeIndex).toBe(2);
+
+    store.nextCandidate();
+    expect(store.getSnapshot().suggestion).toBe("add a unit test");
+    expect(store.getSnapshot().activeIndex).toBe(0);
+
+    store.prevCandidate();
+    expect(store.getSnapshot().suggestion).toBe("check edge cases");
+    expect(store.getSnapshot().activeIndex).toBe(2);
+
+    // Switch back to 0, then type "ex" -> switches to candidate #2 in 0 ms without a new provider call
+    store.nextCandidate();
+    store.updateInput("can you ex", {
+      conversationTail: [{ role: "assistant", text: "Fixed auth." }],
+    });
+    expect(store.getSnapshot().suggestion).toBe("plain the fix");
+    expect(store.getSnapshot().candidates).toHaveLength(1);
+    await new Promise((r) => setTimeout(r, 30));
+    expect(calls).toBe(1);
+
+    await store.dispose();
+  });
+
+  test("OpenAICompatibleProvider handles n > 1 for both SSE streaming and JSON responses", async () => {
+    const seenBodies: Array<Record<string, unknown>> = [];
+    const ssePayload = [
+      'data: {"choices":[{"index":0,"text":"add ","logprobs":{"token_logprobs":[-0.4]}}]}\n\n',
+      'data: {"choices":[{"index":1,"text":"explain ","logprobs":{"token_logprobs":[-0.9]}}]}\n\n',
+      'data: {"choices":[{"index":0,"text":"a test","logprobs":{"token_logprobs":[-0.2]}}]}\n\n',
+      'data: {"choices":[{"index":1,"text":"the diff","logprobs":{"token_logprobs":[-0.3]}}]}\n\n',
+      "data: [DONE]\n\n",
+    ].join("");
+
+    const sseFetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+      seenBodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+      return new Response(ssePayload, {
+        status: 200,
+        headers: { "content-type": "text/event-stream" },
+      });
+    }) as unknown as typeof fetch;
+
+    const sseProvider = new OpenAICompatibleProvider({
+      baseUrl: "http://127.0.0.1:8080",
+      model: "lfm2",
+      stream: true,
+      fetch: sseFetch,
+    });
+    const partials: string[] = [];
+    const sseRes = await sseProvider.complete({
+      prefix: "can you ",
+      maxCandidates: 2,
+      onPartial: (p) => partials.push(p.text),
+    });
+    expect(seenBodies[0]?.n).toBe(2);
+    expect(typeof seenBodies[0]?.temperature).toBe("number");
+    expect(Number(seenBodies[0]?.temperature)).toBeGreaterThan(0);
+    expect(partials).toContain("add a test");
+    expect(sseRes.text).toBe("add a test");
+    expect(sseRes.candidates?.map((c) => c.text)).toEqual(["add a test", "explain the diff"]);
+
+    const jsonFetch = (async () =>
+      new Response(
+        JSON.stringify({
+          choices: [
+            { text: "add a test", logprobs: { token_logprobs: [-0.3, -0.2] } },
+            { text: "explain the diff", logprobs: { token_logprobs: [-0.8, -0.4] } },
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      )) as unknown as typeof fetch;
+
+    const jsonProvider = new OpenAICompatibleProvider({
+      baseUrl: "http://127.0.0.1:8080",
+      model: "lfm2",
+      stream: false,
+      fetch: jsonFetch,
+    });
+    const jsonRes = await jsonProvider.complete({ prefix: "can you ", maxCandidates: 2 });
+    expect(jsonRes.candidates?.map((c) => c.text)).toEqual(["add a test", "explain the diff"]);
   });
 });

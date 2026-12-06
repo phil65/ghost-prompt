@@ -46,7 +46,17 @@ const TEST_HTML = `<!doctype html>
           return { text: " test for auth?", p0: 0.92, geoMeanP: 0.88, source: "model", latencyMs: 4 };
         }
         if (req.prefix.endsWith("can you ")) {
-          return { text: "add a unit", p0: 0.9, geoMeanP: 0.85, source: "model", latencyMs: 4 };
+          return {
+            text: "add a unit",
+            p0: 0.9,
+            geoMeanP: 0.85,
+            source: "model",
+            latencyMs: 4,
+            candidates: [
+              { text: "add a unit", p0: 0.9, geoMeanP: 0.85, source: "model" },
+              { text: "explain the fix", p0: 0.45, geoMeanP: 0.78, source: "model" },
+            ],
+          };
         }
         if (req.prefix.endsWith("über ")) {
           return { text: "WebGPU laufen?", p0: 0.85, geoMeanP: 0.8, source: "model", latencyMs: 4 };
@@ -179,12 +189,28 @@ try {
   await box.type("commit and ");
   assert.equal(await ghost.textContent(), "push to main");
 
-  // 8. destroy() unwraps overlay DOM cleanly
+  // 8. Opt-in multi-candidate cycling (Alt+] / Alt+[) and 0 ms secondary typeahead
+  await page.evaluate(() => window.__E2E__.attached.store.setMaxCandidates(2));
+  await box.fill("");
+  await box.type("can you ");
+  await page.waitForFunction(
+    () => document.querySelector("[data-ghost-prompt-text]")?.textContent === "add a unit",
+  );
+  await page.keyboard.press("Alt+]");
+  assert.equal(await ghost.textContent(), "explain the fix");
+  await page.keyboard.press("Alt+[");
+  assert.equal(await ghost.textContent(), "add a unit");
+  const callsBeforeTypeahead = await page.evaluate(() => window.__E2E__.calls.length);
+  await box.type("ex");
+  assert.equal(await ghost.textContent(), "plain the fix");
+  assert.equal(await page.evaluate(() => window.__E2E__.calls.length), callsBeforeTypeahead);
+
+  // 9. destroy() unwraps overlay DOM cleanly
   await page.evaluate(() => window.__E2E__.attached.destroy());
   assert.equal(await page.locator("[data-ghost-prompt-wrapper]").count(), 0);
   assert.equal(await page.locator("#box").count(), 1);
 
-  console.log("Playwright DOM E2E (8 scenarios): OK");
+  console.log("Playwright DOM E2E (9 scenarios): OK");
 } finally {
   await browser.close();
   server.close();

@@ -74,9 +74,21 @@ export class PromptHistory {
    * ranked by `frequency × recency`, or `null` if no match meets `minPrefixLength`.
    */
   match(prefix: string, extraPrompts?: readonly string[]): HistoryMatch | null {
-    if (prefix.length < this.minPrefixLength) return null;
+    return this.matchMany(prefix, 1, extraPrompts)[0] ?? null;
+  }
+
+  /**
+   * Returns up to `limit` distinct historical prompts starting with `prefix` (case-insensitive),
+   * ranked descending by `frequency × recency`.
+   */
+  matchMany(
+    prefix: string,
+    limit = 3,
+    extraPrompts?: readonly string[],
+  ): HistoryMatch[] {
+    if (limit <= 0 || prefix.length < this.minPrefixLength) return [];
     const trimmedStart = prefix.trimStart();
-    if (trimmedStart.length < this.minPrefixLength) return null;
+    if (trimmedStart.length < this.minPrefixLength) return [];
 
     const needle = trimmedStart.toLowerCase();
     const pool: HistoryEntry[] = extraPrompts?.length
@@ -86,31 +98,31 @@ export class PromptHistory {
         ]
       : this.items;
 
-    let best: HistoryMatch | null = null;
-    let bestScore = -Infinity;
+    const scored: Array<{ score: number; match: HistoryMatch }> = [];
+    const seen = new Set<string>();
 
     for (let rank = 0; rank < pool.length; rank++) {
       const entry = pool[rank];
       const candClean = entry.text.trim();
       if (candClean.length <= trimmedStart.length) continue;
-      if (!candClean.toLowerCase().startsWith(needle)) continue;
+      const lower = candClean.toLowerCase();
+      if (seen.has(lower) || !lower.startsWith(needle)) continue;
+      seen.add(lower);
 
-      // Frequency boosts repeated habits while recency rank breaks ties and decays stale items
       const freqWeight = 1 + Math.log1p(entry.count);
       const recencyWeight = 1 / (1 + rank * 0.15);
-      const score = freqWeight * recencyWeight;
-
-      if (score > bestScore) {
-        bestScore = score;
-        best = {
+      scored.push({
+        score: freqWeight * recencyWeight,
+        match: {
           completion: candClean.slice(trimmedStart.length),
           fullPrompt: candClean,
           count: entry.count,
-        };
-      }
+        },
+      });
     }
 
-    return best;
+    scored.sort((a, b) => b.score - a.score);
+    return scored.slice(0, limit).map((s) => s.match);
   }
 
   /** Returns stored prompt strings (most recent first). */
