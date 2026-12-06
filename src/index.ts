@@ -1,0 +1,35 @@
+export { checkWebGpuSupport, isMobileDevice, type WebGpuCheckOptions } from "./capabilities.js";
+export { PromptCompleter } from "./completer.js";
+export {
+  computeHealPlan,
+  logSoftmaxAt,
+  topKIndices,
+  type DecodeTokenFn,
+  type HealPlan,
+} from "./healing.js";
+export { PromptHistory, type HistoryMatch, type PromptHistoryOptions } from "./history.js";
+export { GhostPromptStore, type GhostPromptStoreOptions } from "./store.js";
+export {
+  extractNextWord,
+  formatPromptContext,
+  sliceTypeahead,
+  trimCompletion,
+  type TrimCompletionOptions,
+} from "./text.js";
+export {
+  MODEL_PRESETS,
+  type CompleterOptions,
+  type CompletionPartial,
+  type CompletionProvider,
+  type CompletionRequest,
+  type CompletionResult,
+  type ConversationTurn,
+  type GhostPromptSnapshot,
+  type LoadProgress,
+  type ModelPreset,
+  type ModelPresetId,
+  type ProviderState,
+  type SupportStatus,
+  type Thresholds,
+  type Turn1Mode,
+} from "./types.js";

@@ -1,0 +1,184 @@
+import { PromptHistory } from "./history.js";
+import { formatPromptContext, trimCompletion } from "./text.js";
+import type {
+  CompleterOptions,
+  CompletionProvider,
+  CompletionRequest,
+  CompletionResult,
+  LoadProgress,
+  SupportStatus,
+  Thresholds,
+  Turn1Mode,
+} from "./types.js";
+
+const DEFAULT_TURN2_THRESHOLDS: Thresholds = {
+  maxTokens: 8,
+  minP0: 0.3,
+  minGeoMeanP: 0.35,
+};
+
+const DEFAULT_TURN1_THRESHOLDS: Thresholds = {
+  maxTokens: 5,
+  minP0: 0.55,
+  minGeoMeanP: 0.5,
+};
+
+/**
+ * Coordinates local `PromptHistory` matching and an optional `CompletionProvider`
+ * (WebGPU worker or OpenAI-compatible HTTP endpoint) with empirically tuned
+ * two-tier confidence gating and context framing.
+ */
+export class PromptCompleter {
+  readonly history: PromptHistory | null;
+  private provider: CompletionProvider | null;
+  private readonly turn1Mode: Turn1Mode;
+  private readonly minInputLength: number;
+  private readonly maxContextChars: number;
+  private readonly turn2Thresholds: Thresholds;
+  private readonly turn1Thresholds: Thresholds;
+  private readonly stopCommaAfterWords: number;
+
+  constructor(options: CompleterOptions = {}) {
+    this.provider = options.provider ?? null;
+    this.turn1Mode = options.turn1Mode ?? "strict";
+    this.minInputLength = options.minInputLength ?? 4;
+    this.maxContextChars = options.maxContextChars ?? 1400;
+    this.stopCommaAfterWords = options.stopCommaAfterWords ?? 3;
+    this.turn2Thresholds = { ...DEFAULT_TURN2_THRESHOLDS, ...options.turn2Thresholds };
+    this.turn1Thresholds = { ...DEFAULT_TURN1_THRESHOLDS, ...options.turn1Thresholds };
+
+    if (options.history === false) {
+      this.history = null;
+    } else if (typeof options.history === "object" && options.history !== null) {
+      this.history = new PromptHistory(options.history);
+    } else {
+      this.history = new PromptHistory();
+    }
+  }
+
+  getProvider(): CompletionProvider | null {
+    return this.provider;
+  }
+
+  setProvider(provider: CompletionProvider | null): void {
+    this.provider = provider;
+  }
+
+  recordPrompt(prompt: string): void {
+    this.history?.record(prompt);
+  }
+
+  async isModelSupported(): Promise<SupportStatus> {
+    if (!this.provider) {
+      return { supported: false, reason: "No model provider configured." };
+    }
+    return this.provider.isSupported();
+  }
+
+  async loadModel(onProgress?: (progress: LoadProgress) => void): Promise<void> {
+    if (!this.provider?.load) return;
+    await this.provider.load(onProgress);
+  }
+
+  async clearModelCache(): Promise<void> {
+    if (!this.provider?.clearCache) return;
+    await this.provider.clearCache();
+  }
+
+  async complete(request: CompletionRequest): Promise<CompletionResult> {
+    const t0 = performance.now();
+    const { prefix, conversationTail, recentPrompts, signal } = request;
+
+    if (signal?.aborted) {
+      return { text: "", p0: 0, geoMeanP: 0, source: "none", latencyMs: 0, aborted: true };
+    }
+
+    const hasConversation = Boolean(
+      conversationTail && conversationTail.some((t) => t.text.trim().length > 0),
+    );
+
+    // 1. Instant local prompt-history match (0 ms, works offline and without WebGPU)
+    if (this.history) {
+      const hit = this.history.match(prefix, recentPrompts);
+      if (hit) {
+        return {
+          text: hit.completion,
+          p0: 1,
+          geoMeanP: 1,
+          source: "history",
+          latencyMs: Math.round(performance.now() - t0),
+        };
+      }
+    }
+
+    // 2. Model completion (if configured and allowed for this turn)
+    if (!this.provider) {
+      return { text: "", p0: 0, geoMeanP: 0, source: "none", latencyMs: 0 };
+    }
+    if (prefix.trimStart().length < this.minInputLength) {
+      return { text: "", p0: 0, geoMeanP: 0, source: "none", latencyMs: 0 };
+    }
+    if (!hasConversation && this.turn1Mode === "history-only") {
+      return { text: "", p0: 0, geoMeanP: 0, source: "none", latencyMs: 0 };
+    }
+
+    const tier =
+      !hasConversation && this.turn1Mode === "strict"
+        ? this.turn1Thresholds
+        : this.turn2Thresholds;
+
+    const maxTokens = request.maxTokens ?? tier.maxTokens;
+    const minP0 = request.minP0 ?? tier.minP0;
+    const minGeoMeanP = request.minGeoMeanP ?? tier.minGeoMeanP;
+    const stopCommaAfterWords = request.stopCommaAfterWords ?? this.stopCommaAfterWords;
+
+    const framedPrefix = formatPromptContext(prefix, conversationTail, this.maxContextChars);
+
+    const raw = await this.provider.complete({
+      ...request,
+      prefix: framedPrefix,
+      maxTokens,
+      minP0,
+      minGeoMeanP,
+      stopCommaAfterWords,
+      onPartial: request.onPartial
+        ? (partial) => {
+            if (signal?.aborted) return;
+            const text = trimCompletion(partial.text, { stopCommaAfterWords });
+            if (!text) return;
+            if (partial.p0 >= minP0 && partial.geoMeanP >= minGeoMeanP * 0.9) {
+              request.onPartial?.({ ...partial, text });
+            }
+          }
+        : undefined,
+    });
+
+    if (raw.aborted || signal?.aborted) {
+      return {
+        text: "",
+        p0: raw.p0,
+        geoMeanP: raw.geoMeanP,
+        source: "none",
+        latencyMs: Math.round(performance.now() - t0),
+        aborted: true,
+      };
+    }
+
+    const cleaned = trimCompletion(raw.text, { stopCommaAfterWords });
+    const passedGate = Boolean(cleaned) && raw.p0 >= minP0 && raw.geoMeanP >= minGeoMeanP;
+
+    return {
+      text: passedGate ? cleaned : "",
+      p0: raw.p0,
+      geoMeanP: raw.geoMeanP,
+      source: passedGate ? raw.source : "none",
+      latencyMs: raw.latencyMs || Math.round(performance.now() - t0),
+    };
+  }
+
+  async dispose(): Promise<void> {
+    if (this.provider) {
+      await this.provider.dispose();
+    }
+  }
+}

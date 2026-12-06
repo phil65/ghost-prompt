@@ -1,0 +1,247 @@
+import { checkWebGpuSupport } from "./capabilities.js";
+import {
+  MODEL_PRESETS,
+  type CompletionPartial,
+  type CompletionProvider,
+  type CompletionRequest,
+  type CompletionResult,
+  type LoadProgress,
+  type ModelPresetId,
+  type SupportStatus,
+} from "./types.js";
+
+export interface WebGpuWorkerOptions {
+  /** Model preset (`"quality"` = LFM2-700M, `"fast"` = LFM2-350M) or explicit HF ONNX repo ID. Default `"quality"`. */
+  model?: ModelPresetId | (string & {});
+  /** Override quantization dtype (`"q4f16"` when `shader-f16` is present, else `"q4"`). */
+  dtype?: "auto" | "q4f16" | "q4";
+  /** Allow WebGPU model loading on mobile devices (default `false`). */
+  allowMobile?: boolean;
+  /** Custom URL or path for `onnxruntime-web` WASM glue files (optional). */
+  wasmPaths?: string;
+  /**
+   * Factory returning a module Web Worker running `ghost-prompt/webgpu/worker`.
+   *
+   * Most bundlers (Vite, Webpack 5, Bun, Next.js) require a static `new Worker(new URL(...), { type: "module" })`
+   * call site in consumer code or a pre-bundled worker URL. If omitted, falls back to
+   * `new Worker(new URL("./webgpu-worker.js", import.meta.url), { type: "module" })`.
+   */
+  createWorker?: () => Worker;
+}
+
+export type WorkerInboundMessage =
+  | {
+      id: number;
+      type: "init";
+      payload: {
+        modelId: string;
+        dtype: "q4f16" | "q4";
+        wasmPaths?: string;
+      };
+    }
+  | {
+      id: number;
+      type: "complete";
+      payload: {
+        prompt: string;
+        maxTokens: number;
+        streamPartials: boolean;
+      };
+    }
+  | { id: number; type: "cancel" }
+  | { id: number; type: "clearCache"; payload: { modelId: string } }
+  | { id: number; type: "dispose" };
+
+export type WorkerOutboundMessage =
+  | { id: number; event: "progress"; progress: LoadProgress }
+  | { id: number; event: "partial"; partial: CompletionPartial }
+  | { id: number; ok: true; result: unknown }
+  | { id: number; ok: false; error: string };
+
+interface PendingCall {
+  resolve: (value: unknown) => void;
+  reject: (err: Error) => void;
+  onProgress?: (progress: LoadProgress) => void;
+  onPartial?: (partial: CompletionPartial) => void;
+}
+
+export function resolveModelId(model: ModelPresetId | string = "quality"): string {
+  if (model in MODEL_PRESETS) {
+    return MODEL_PRESETS[model as ModelPresetId].modelId;
+  }
+  return model;
+}
+
+/**
+ * In-browser WebGPU `CompletionProvider` backed by a dedicated Web Worker running
+ * `@huggingface/transformers` v4 (`LFM2-700M-ONNX` or `LFM2-350M-ONNX`).
+ *
+ * - Requires a real WebGPU adapter (`await navigator.gpu.requestAdapter()`).
+ * - Uses `q4f16` when `shader-f16` is supported, otherwise `q4`.
+ * - Cooperative single-flight cancellation + automatic GPU buffer disposal (zero VRAM leak).
+ */
+export class WebGpuWorkerProvider implements CompletionProvider {
+  readonly id: string;
+  readonly modelId: string;
+  private readonly options: WebGpuWorkerOptions;
+  private worker: Worker | null = null;
+  private nextId = 1;
+  private pending = new Map<number, PendingCall>();
+  private supportCache: SupportStatus | null = null;
+  private loaded = false;
+
+  constructor(options: WebGpuWorkerOptions = {}) {
+    this.options = options;
+    this.modelId = resolveModelId(options.model ?? "quality");
+    this.id = `webgpu:${this.modelId}`;
+  }
+
+  async isSupported(): Promise<SupportStatus> {
+    if (!this.supportCache) {
+      this.supportCache = await checkWebGpuSupport({ allowMobile: this.options.allowMobile });
+    }
+    return this.supportCache;
+  }
+
+  async load(onProgress?: (progress: LoadProgress) => void): Promise<void> {
+    if (this.loaded) return;
+    const support = await this.isSupported();
+    if (!support.supported) {
+      throw new Error(support.reason || "WebGPU is not supported in this browser.");
+    }
+
+    const dtype: "q4f16" | "q4" =
+      this.options.dtype && this.options.dtype !== "auto"
+        ? this.options.dtype
+        : (support.details?.recommendedDtype ?? "q4");
+
+    this.ensureWorker();
+    await this.call(
+      "init",
+      {
+        modelId: this.modelId,
+        dtype,
+        wasmPaths: this.options.wasmPaths,
+      },
+      { onProgress },
+    );
+    this.loaded = true;
+  }
+
+  async complete(request: CompletionRequest): Promise<CompletionResult> {
+    if (request.signal?.aborted) {
+      return { text: "", p0: 0, geoMeanP: 0, source: "none", latencyMs: 0, aborted: true };
+    }
+    if (!this.loaded) {
+      throw new Error("WebGpuWorkerProvider is not loaded. Call load() first.");
+    }
+
+    const onAbort = () => {
+      if (this.worker) {
+        const msg: WorkerInboundMessage = { id: this.nextId++, type: "cancel" };
+        this.worker.postMessage(msg);
+      }
+    };
+    request.signal?.addEventListener("abort", onAbort, { once: true });
+
+    try {
+      const result = (await this.call(
+        "complete",
+        {
+          prompt: request.prefix,
+          maxTokens: request.maxTokens ?? 8,
+          streamPartials: Boolean(request.onPartial),
+        },
+        { onPartial: request.onPartial },
+      )) as CompletionResult;
+
+      if (request.signal?.aborted) {
+        return { ...result, text: "", source: "none", aborted: true };
+      }
+      return result;
+    } finally {
+      request.signal?.removeEventListener("abort", onAbort);
+    }
+  }
+
+  async clearCache(): Promise<void> {
+    if (this.worker) {
+      await this.call("clearCache", { modelId: this.modelId });
+      return;
+    }
+    if (typeof caches !== "undefined") {
+      const cache = await caches.open("transformers-cache");
+      const keys = await cache.keys();
+      await Promise.all(
+        keys.filter((req) => req.url.includes(this.modelId)).map((req) => cache.delete(req)),
+      );
+    }
+  }
+
+  async dispose(): Promise<void> {
+    this.loaded = false;
+    if (!this.worker) return;
+    try {
+      await this.call("dispose", undefined);
+    } catch {
+      // Ignore worker shutdown errors
+    }
+    this.worker.terminate();
+    this.worker = null;
+    for (const [, entry] of this.pending) {
+      entry.reject(new Error("WebGpuWorkerProvider disposed."));
+    }
+    this.pending.clear();
+  }
+
+  private ensureWorker(): Worker {
+    if (this.worker) return this.worker;
+    const worker = this.options.createWorker
+      ? this.options.createWorker()
+      : new Worker(new URL("./webgpu-worker.js", import.meta.url), { type: "module" });
+
+    worker.onmessage = (event: MessageEvent<WorkerOutboundMessage>) => {
+      const msg = event.data;
+      if (!msg || typeof msg !== "object") return;
+      const entry = this.pending.get(msg.id);
+      if (!entry) return;
+
+      if ("event" in msg) {
+        if (msg.event === "progress") entry.onProgress?.(msg.progress);
+        else if (msg.event === "partial") entry.onPartial?.(msg.partial);
+        return;
+      }
+
+      this.pending.delete(msg.id);
+      if (msg.ok) entry.resolve(msg.result);
+      else entry.reject(new Error(msg.error));
+    };
+
+    worker.onerror = (err: ErrorEvent) => {
+      const error = new Error(`WebGPU worker error: ${err.message || "unknown worker failure"}`);
+      for (const [, entry] of this.pending) {
+        entry.reject(error);
+      }
+      this.pending.clear();
+    };
+
+    this.worker = worker;
+    return worker;
+  }
+
+  private call(
+    type: WorkerInboundMessage["type"],
+    payload: unknown,
+    callbacks: {
+      onProgress?: (progress: LoadProgress) => void;
+      onPartial?: (partial: CompletionPartial) => void;
+    } = {},
+  ): Promise<unknown> {
+    const worker = this.ensureWorker();
+    const id = this.nextId++;
+    return new Promise((resolve, reject) => {
+      this.pending.set(id, { resolve, reject, ...callbacks });
+      worker.postMessage(payload === undefined ? { id, type } : { id, type, payload });
+    });
+  }
+}

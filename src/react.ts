@@ -1,0 +1,270 @@
+import {
+  createElement,
+  useCallback,
+  useEffect,
+  useRef,
+  useSyncExternalStore,
+  type CSSProperties,
+  type KeyboardEvent,
+  type ReactElement,
+  type TextareaHTMLAttributes,
+} from "react";
+import { GhostPromptStore, type GhostPromptStoreOptions } from "./store.js";
+import type { ConversationTurn, GhostPromptSnapshot } from "./types.js";
+
+export interface UseGhostPromptOptions extends GhostPromptStoreOptions {
+  /** Controlled input value. */
+  value: string;
+  /** Controlled value setter called when user accepts ghost text (`Tab` or `Alt+Right`). */
+  onChange: (nextValue: string) => void;
+  /** Recent conversation turns for Turn 2+ prompt completion. */
+  conversationTail?: ConversationTurn[];
+  /** Changing this key disposes the old store and creates a fresh one. */
+  resetKey?: string | number;
+  /** Whether the caret is currently at the end of `value` (default `true`). */
+  cursorAtEnd?: boolean;
+}
+
+export interface UseGhostPromptResult extends GhostPromptSnapshot {
+  /** Attach directly to your `<textarea onKeyDown={...} />`. */
+  onKeyDown: (event: KeyboardEvent<HTMLTextAreaElement | HTMLInputElement>) => void;
+  /** Accept full active ghost suggestion. */
+  accept: () => string;
+  /** Accept next word of active ghost suggestion. */
+  acceptWord: () => string;
+  /** Dismiss active ghost suggestion. */
+  dismiss: () => void;
+  /** Record submitted prompt into local history. */
+  recordPrompt: (prompt?: string) => void;
+  /** Check WebGPU / provider support. */
+  checkSupport: () => Promise<boolean>;
+  /** Opt in and load/download the configured model provider. */
+  loadModel: () => Promise<boolean>;
+  /** Clear cached model weights from browser storage. */
+  clearCache: () => Promise<void>;
+  /** Underlying reactive store instance. */
+  store: GhostPromptStore;
+}
+
+/**
+ * React 18/19 hook wrapping `GhostPromptStore` via `useSyncExternalStore`.
+ *
+ * StrictMode-safe (defers disposal across dev mount -> unmount -> mount cycles).
+ */
+export function useGhostPrompt(options: UseGhostPromptOptions): UseGhostPromptResult {
+  const storeRef = useRef<{ key: string | number | undefined; store: GhostPromptStore } | null>(
+    null,
+  );
+  if (
+    !storeRef.current ||
+    storeRef.current.key !== options.resetKey ||
+    storeRef.current.store.isDisposed
+  ) {
+    void storeRef.current?.store.dispose();
+    storeRef.current = {
+      key: options.resetKey,
+      store: new GhostPromptStore({
+        provider: options.provider,
+        history: options.history,
+        turn1Mode: options.turn1Mode,
+        minInputLength: options.minInputLength,
+        maxContextChars: options.maxContextChars,
+        turn2Thresholds: options.turn2Thresholds,
+        turn1Thresholds: options.turn1Thresholds,
+        stopCommaAfterWords: options.stopCommaAfterWords,
+        debounceMs: options.debounceMs,
+        enabled: options.enabled,
+        autoLoadModel: options.autoLoadModel,
+      }),
+    };
+  }
+
+  const store = storeRef.current.store;
+  const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
+
+  // Sync enabled flag
+  useEffect(() => {
+    if (options.enabled !== undefined) {
+      store.setEnabled(options.enabled);
+    }
+  }, [store, options.enabled]);
+
+  // StrictMode-safe deferred unmount disposal
+  const mountedRef = useRef(0);
+  useEffect(() => {
+    mountedRef.current++;
+    return () => {
+      mountedRef.current--;
+      setTimeout(() => {
+        if (mountedRef.current === 0 || storeRef.current?.store !== store) {
+          void store.dispose();
+        }
+      }, 0);
+    };
+  }, [store]);
+
+  // Feed value & conversation context updates into store
+  useEffect(() => {
+    store.updateInput(options.value, {
+      cursorAtEnd: options.cursorAtEnd ?? true,
+      conversationTail: options.conversationTail,
+    });
+  }, [store, options.value, options.cursorAtEnd, options.conversationTail]);
+
+  const valueRef = useRef(options.value);
+  valueRef.current = options.value;
+  const onChangeRef = useRef(options.onChange);
+  onChangeRef.current = options.onChange;
+
+  const accept = useCallback(() => {
+    const accepted = store.accept();
+    if (accepted) onChangeRef.current(valueRef.current + accepted);
+    return accepted;
+  }, [store]);
+
+  const acceptWord = useCallback(() => {
+    const accepted = store.acceptWord();
+    if (accepted) onChangeRef.current(valueRef.current + accepted);
+    return accepted;
+  }, [store]);
+
+  const dismiss = useCallback(() => store.dismiss(), [store]);
+
+  const recordPrompt = useCallback(
+    (prompt?: string) => store.recordPrompt(prompt ?? valueRef.current),
+    [store],
+  );
+
+  const onKeyDown = useCallback(
+    (event: KeyboardEvent<HTMLTextAreaElement | HTMLInputElement>) => {
+      if (!store.getSnapshot().suggestion) return;
+      if (event.key === "Tab" && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        event.preventDefault();
+        accept();
+      } else if (event.key === "ArrowRight" && (event.altKey || event.ctrlKey) && !event.metaKey) {
+        event.preventDefault();
+        acceptWord();
+      } else if (event.key === "Escape") {
+        event.preventDefault();
+        dismiss();
+      }
+    },
+    [store, accept, acceptWord, dismiss],
+  );
+
+  return {
+    ...snapshot,
+    onKeyDown,
+    accept,
+    acceptWord,
+    dismiss,
+    recordPrompt,
+    checkSupport: () => store.checkSupport(),
+    loadModel: () => store.loadModel(),
+    clearCache: () => store.clearCache(),
+    store,
+  };
+}
+
+export interface GhostTextareaProps
+  extends Omit<TextareaHTMLAttributes<HTMLTextAreaElement>, "value" | "onChange"> {
+  value: string;
+  onChange: (nextValue: string) => void;
+  /** Ghost text to display inline after `value`. */
+  suggestion: string;
+  /** CSS color for the ghost suggestion (default `"rgba(128, 128, 128, 0.55)"`). */
+  ghostColor?: string;
+  /** Wrapper container style. */
+  containerStyle?: CSSProperties;
+}
+
+/**
+ * Lightweight controlled `<textarea>` with a synchronized inline ghost-text overlay.
+ * Pair with `useGhostPrompt()` for `suggestion` and `onKeyDown`.
+ */
+export function GhostTextarea(props: GhostTextareaProps): ReactElement {
+  const {
+    value,
+    onChange,
+    suggestion,
+    ghostColor = "rgba(128, 128, 128, 0.55)",
+    containerStyle,
+    style,
+    className,
+    onScroll,
+    ...rest
+  } = props;
+
+  const backdropRef = useRef<HTMLDivElement | null>(null);
+
+  const sharedTypography: CSSProperties = {
+    fontFamily: "inherit",
+    fontSize: "inherit",
+    fontWeight: "inherit",
+    lineHeight: "inherit",
+    letterSpacing: "inherit",
+    padding: "8px 10px",
+    margin: 0,
+    border: "1px solid transparent",
+    boxSizing: "border-box",
+    whiteSpace: "pre-wrap",
+    wordWrap: "break-word",
+    overflowWrap: "break-word",
+    width: "100%",
+    height: "100%",
+  };
+
+  return createElement(
+    "div",
+    {
+      style: {
+        position: "relative",
+        display: "grid",
+        width: "100%",
+        ...containerStyle,
+      },
+    },
+    createElement(
+      "div",
+      {
+        ref: backdropRef,
+        "aria-hidden": true,
+        className,
+        style: {
+          ...sharedTypography,
+          ...style,
+          position: "absolute",
+          inset: 0,
+          pointerEvents: "none",
+          overflow: "hidden",
+          background: "transparent",
+          borderColor: "transparent",
+          color: "transparent",
+          zIndex: 1,
+        },
+      },
+      createElement("span", { style: { color: "transparent" } }, value),
+      createElement("span", { style: { color: ghostColor } }, suggestion),
+    ),
+    createElement("textarea", {
+      ...rest,
+      className,
+      value,
+      style: {
+        ...sharedTypography,
+        ...style,
+        position: "relative",
+        zIndex: 2,
+        background: "transparent",
+      },
+      onChange: (e: { target: { value: string } }) => onChange(e.target.value),
+      onScroll: (e: Parameters<NonNullable<TextareaHTMLAttributes<HTMLTextAreaElement>["onScroll"]>>[0]) => {
+        if (backdropRef.current) {
+          backdropRef.current.scrollTop = e.currentTarget.scrollTop;
+          backdropRef.current.scrollLeft = e.currentTarget.scrollLeft;
+        }
+        onScroll?.(e);
+      },
+    }),
+  );
+}

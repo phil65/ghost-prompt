@@ -1,0 +1,242 @@
+import { GhostPromptStore, type GhostPromptStoreOptions } from "./store.js";
+import type { ConversationTurn, GhostPromptSnapshot } from "./types.js";
+
+export interface AttachGhostPromptOptions extends GhostPromptStoreOptions {
+  /** Reuse an existing `GhostPromptStore` instead of creating a new one. */
+  store?: GhostPromptStore;
+  /** Dynamic callback returning recent conversation turns for Turn 2+ context. */
+  getConversationTail?: () => ConversationTurn[] | undefined;
+  /** CSS color for the inline ghost suggestion (default `"rgba(128, 128, 128, 0.55)"`). */
+  ghostColor?: string;
+  /** Optional listener invoked whenever snapshot state changes. */
+  onStateChange?: (snapshot: GhostPromptSnapshot) => void;
+}
+
+export interface AttachedGhostPrompt {
+  readonly store: GhostPromptStore;
+  /** Record a submitted prompt into local history and clear active ghost text. */
+  recordPrompt(prompt?: string): void;
+  /** Trigger model opt-in loading. */
+  loadModel(): Promise<boolean>;
+  /** Check WebGPU / provider support. */
+  checkSupport(): Promise<boolean>;
+  /** Remove event listeners, unwrap overlay DOM, and optionally dispose the store. */
+  destroy(): void;
+}
+
+const MIRRORED_STYLES = [
+  "fontFamily",
+  "fontSize",
+  "fontWeight",
+  "fontStyle",
+  "letterSpacing",
+  "lineHeight",
+  "textTransform",
+  "textIndent",
+  "wordSpacing",
+  "tabSize",
+  "paddingTop",
+  "paddingRight",
+  "paddingBottom",
+  "paddingLeft",
+  "borderTopWidth",
+  "borderRightWidth",
+  "borderBottomWidth",
+  "borderLeftWidth",
+  "boxSizing",
+] as const;
+
+/**
+ * Attaches inline ghost-text autocompletion to any native `<textarea>` element.
+ *
+ * Keyboard controls:
+ * - `Tab`: accept full ghost suggestion
+ * - `Alt+ArrowRight` or `Ctrl+ArrowRight`: accept next word
+ * - `Escape`: dismiss suggestion
+ *
+ * Works in plain HTML, Svelte, Vue, Solid, HTMX, or browser extensions with zero dependencies.
+ */
+export function attachGhostPrompt(
+  textarea: HTMLTextAreaElement,
+  options: AttachGhostPromptOptions = {},
+): AttachedGhostPrompt {
+  const ownsStore = !options.store;
+  const store = options.store ?? new GhostPromptStore(options);
+  const ghostColor = options.ghostColor ?? "rgba(128, 128, 128, 0.55)";
+
+  const doc = textarea.ownerDocument;
+  const parent = textarea.parentElement;
+
+  const wrapper = doc.createElement("div");
+  wrapper.dataset.ghostPromptWrapper = "true";
+  wrapper.style.position = "relative";
+  wrapper.style.display = "inline-grid";
+  wrapper.style.width = textarea.style.width || "100%";
+
+  const backdrop = doc.createElement("div");
+  backdrop.dataset.ghostPromptBackdrop = "true";
+  backdrop.setAttribute("aria-hidden", "true");
+  backdrop.style.position = "absolute";
+  backdrop.style.inset = "0";
+  backdrop.style.pointerEvents = "none";
+  backdrop.style.overflow = "hidden";
+  backdrop.style.whiteSpace = "pre-wrap";
+  backdrop.style.wordWrap = "break-word";
+  backdrop.style.overflowWrap = "break-word";
+  backdrop.style.borderStyle = "solid";
+  backdrop.style.borderColor = "transparent";
+  backdrop.style.background = "transparent";
+  backdrop.style.color = "transparent";
+  backdrop.style.zIndex = "1";
+
+  const prefixSpan = doc.createElement("span");
+  prefixSpan.style.color = "transparent";
+  prefixSpan.style.whiteSpace = "pre-wrap";
+
+  const ghostSpan = doc.createElement("span");
+  ghostSpan.dataset.ghostPromptText = "true";
+  ghostSpan.style.color = ghostColor;
+  ghostSpan.style.whiteSpace = "pre-wrap";
+
+  backdrop.append(prefixSpan, ghostSpan);
+
+  const prevBg = textarea.style.background;
+  const prevPos = textarea.style.position;
+  const prevZ = textarea.style.zIndex;
+
+  if (parent) {
+    parent.insertBefore(wrapper, textarea);
+    wrapper.append(backdrop, textarea);
+  }
+
+  textarea.style.position = "relative";
+  textarea.style.zIndex = "2";
+  if (!textarea.style.background || textarea.style.background === "transparent") {
+    textarea.style.background = "transparent";
+  }
+
+  const syncStyles = () => {
+    const cs = doc.defaultView?.getComputedStyle(textarea);
+    if (!cs) return;
+    for (const prop of MIRRORED_STYLES) {
+      backdrop.style[prop] = cs[prop];
+    }
+    backdrop.scrollTop = textarea.scrollTop;
+    backdrop.scrollLeft = textarea.scrollLeft;
+  };
+
+  const renderOverlay = () => {
+    const snap = store.getSnapshot();
+    if (!snap.suggestion) {
+      prefixSpan.textContent = "";
+      ghostSpan.textContent = "";
+      return;
+    }
+    prefixSpan.textContent = textarea.value;
+    ghostSpan.textContent = snap.suggestion;
+    backdrop.scrollTop = textarea.scrollTop;
+    backdrop.scrollLeft = textarea.scrollLeft;
+  };
+
+  const isCursorAtEnd = () =>
+    textarea.selectionStart === textarea.value.length &&
+    textarea.selectionEnd === textarea.value.length;
+
+  const notifyInput = () => {
+    store.updateInput(textarea.value, {
+      cursorAtEnd: isCursorAtEnd(),
+      conversationTail: options.getConversationTail?.(),
+    });
+  };
+
+  const insertAccepted = (text: string) => {
+    if (!text) return;
+    textarea.value += text;
+    const end = textarea.value.length;
+    textarea.setSelectionRange(end, end);
+    textarea.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+
+  const onInput = () => {
+    renderOverlay();
+    notifyInput();
+  };
+
+  const onKeyDown = (event: KeyboardEvent) => {
+    const snap = store.getSnapshot();
+    if (!snap.suggestion) return;
+
+    if (event.key === "Tab" && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      event.preventDefault();
+      insertAccepted(store.accept());
+      return;
+    }
+
+    if (event.key === "ArrowRight" && (event.altKey || event.ctrlKey) && !event.metaKey) {
+      event.preventDefault();
+      insertAccepted(store.acceptWord());
+      return;
+    }
+
+    if (event.key === "Escape") {
+      event.preventDefault();
+      store.dismiss();
+    }
+  };
+
+  const onScroll = () => {
+    backdrop.scrollTop = textarea.scrollTop;
+    backdrop.scrollLeft = textarea.scrollLeft;
+  };
+
+  const onSelectionOrBlur = () => {
+    if (!isCursorAtEnd()) store.dismiss();
+  };
+
+  syncStyles();
+  const unsubscribe = store.subscribe(() => {
+    renderOverlay();
+    options.onStateChange?.(store.getSnapshot());
+  });
+
+  textarea.addEventListener("input", onInput);
+  textarea.addEventListener("keydown", onKeyDown);
+  textarea.addEventListener("scroll", onScroll);
+  textarea.addEventListener("click", onSelectionOrBlur);
+  textarea.addEventListener("blur", () => store.dismiss());
+
+  let resizeObserver: ResizeObserver | null = null;
+  if (typeof ResizeObserver !== "undefined") {
+    resizeObserver = new ResizeObserver(syncStyles);
+    resizeObserver.observe(textarea);
+  }
+
+  return {
+    store,
+    recordPrompt(prompt?: string) {
+      store.recordPrompt(prompt ?? textarea.value);
+    },
+    loadModel: () => store.loadModel(),
+    checkSupport: () => store.checkSupport(),
+    destroy() {
+      unsubscribe();
+      resizeObserver?.disconnect();
+      textarea.removeEventListener("input", onInput);
+      textarea.removeEventListener("keydown", onKeyDown);
+      textarea.removeEventListener("scroll", onScroll);
+      textarea.removeEventListener("click", onSelectionOrBlur);
+
+      textarea.style.background = prevBg;
+      textarea.style.position = prevPos;
+      textarea.style.zIndex = prevZ;
+
+      if (wrapper.parentElement) {
+        wrapper.parentElement.insertBefore(textarea, wrapper);
+        wrapper.remove();
+      }
+      if (ownsStore) {
+        void store.dispose();
+      }
+    },
+  };
+}

@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ghost-prompt — WebGPU Prompt Autocomplete Demo</title>
+  <style>
+    :root { color-scheme: dark; }
+    body {
+      font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
+      background: #0d1117;
+      color: #e6edf3;
+      max-width: 760px;
+      margin: 40px auto;
+      padding: 0 20px;
+      line-height: 1.5;
+    }
+    h1 { font-size: 1.4rem; margin: 0 0 6px; }
+    p.sub { color: #8b949e; margin: 0 0 20px; font-size: 0.92rem; }
+    .card {
+      background: #161b22;
+      border: 1px solid #30363d;
+      border-radius: 10px;
+      padding: 16px;
+      margin-bottom: 16px;
+    }
+    .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+    select, button {
+      background: #21262d;
+      color: #e6edf3;
+      border: 1px solid #30363d;
+      border-radius: 6px;
+      padding: 6px 12px;
+      font-size: 0.88rem;
+      cursor: pointer;
+    }
+    button.primary { background: #238636; border-color: #2ea043; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    .pill {
+      font-size: 0.8rem;
+      color: #8b949e;
+      background: #0d1117;
+      border: 1px solid #30363d;
+      border-radius: 999px;
+      padding: 3px 10px;
+    }
+    .assistant-msg {
+      font-size: 0.9rem;
+      color: #c9d1d9;
+      background: #0d1117;
+      border-left: 3px solid #58a6ff;
+      padding: 10px 12px;
+      border-radius: 4px;
+      margin: 10px 0 14px;
+      white-space: pre-wrap;
+    }
+    textarea {
+      width: 100%;
+      min-height: 92px;
+      box-sizing: border-box;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.95rem;
+      line-height: 1.5;
+      padding: 10px 12px;
+      border: 1px solid #30363d;
+      border-radius: 8px;
+      color: #e6edf3;
+      background: transparent;
+      resize: vertical;
+      outline: none;
+    }
+    textarea:focus { border-color: #58a6ff; }
+    .hint { font-size: 0.8rem; color: #8b949e; margin-top: 8px; }
+    kbd {
+      background: #21262d;
+      border: 1px solid #30363d;
+      border-radius: 4px;
+      padding: 1px 5px;
+      font-size: 0.75rem;
+    }
+  </style>
+</head>
+<body>
+  <h1>ghost-prompt</h1>
+  <p class="sub">In-browser WebGPU ghost-text prompt &amp; prose autocompletion (LFM2 + local prompt history).</p>
+
+  <div class="card">
+    <div class="row">
+      <select id="preset">
+        <option value="fast">Fast — LFM2-350M (~255 MB)</option>
+        <option value="quality" selected>Quality — LFM2-700M (~496 MB)</option>
+        <option value="english">English — SmolLM2-360M-Instruct (~272 MB)</option>
+      </select>
+      <button id="loadBtn" class="primary">Enable WebGPU Model</button>
+      <button id="clearBtn">Clear Cache</button>
+      <span id="status" class="pill">Checking WebGPU…</span>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="row" style="justify-content: space-between;">
+      <strong>Simulated Conversation Context</strong>
+      <select id="scenario">
+        <option value="en-auth">EN — Auth bug fix (try: "can you also add a unit ")</option>
+        <option value="de-deploy">DE — Deployment options (try: "fass das bitte kurz ")</option>
+        <option value="en-mem">EN — WebGPU memory (try: "how do we prevent memo")</option>
+        <option value="none">Turn 1 — Empty chat (history + strict mode)</option>
+      </select>
+    </div>
+    <div id="assistantBox" class="assistant-msg"></div>
+
+    <textarea id="prompt" placeholder="Start typing a follow-up prompt…"></textarea>
+    <div class="row" style="justify-content: space-between; margin-top: 10px;">
+      <span class="hint">
+        <kbd>Tab</kbd> accept · <kbd>Alt+→</kbd> next word · <kbd>Esc</kbd> dismiss
+      </span>
+      <button id="submitBtn">Submit (save to history)</button>
+    </div>
+  </div>
+
+  <script type="module">
+    import { attachGhostPrompt } from "/dist/dom.js";
+    import { WebGpuWorkerProvider } from "/dist/webgpu.js";
+
+    const SCENARIOS = {
+      "en-auth":
+        "I fixed the token refresh race condition in `src/auth.ts` by deduplicating concurrent refresh calls with a shared in-flight promise.",
+      "de-deploy":
+        "Es gibt drei Deployment-Optionen: lokal per llama-server mit Vulkan, im Browser über WebGPU mit transformers.js, oder auf einem GPU-Server mit vLLM.",
+      "en-mem":
+        "WebGPU buffers for past_key_values are not automatically garbage-collected by JavaScript.",
+      none: "",
+    };
+
+    const presetEl = document.getElementById("preset");
+    const loadBtn = document.getElementById("loadBtn");
+    const clearBtn = document.getElementById("clearBtn");
+    const statusEl = document.getElementById("status");
+    const scenarioEl = document.getElementById("scenario");
+    const assistantBox = document.getElementById("assistantBox");
+    const promptEl = document.getElementById("prompt");
+    const submitBtn = document.getElementById("submitBtn");
+
+    function createProvider(preset) {
+      return new WebGpuWorkerProvider({
+        model: preset,
+        wasmPaths: "/ort/",
+        createWorker: () => new Worker("/worker.bundle.mjs", { type: "module" }),
+      });
+    }
+
+    function updateScenario() {
+      const text = SCENARIOS[scenarioEl.value];
+      assistantBox.style.display = text ? "block" : "none";
+      assistantBox.textContent = text ? `Assistant: ${text}` : "";
+    }
+    scenarioEl.addEventListener("change", updateScenario);
+    updateScenario();
+
+    const attached = attachGhostPrompt(promptEl, {
+      provider: createProvider(presetEl.value),
+      getConversationTail: () => {
+        const text = SCENARIOS[scenarioEl.value];
+        return text ? [{ role: "assistant", text }] : [];
+      },
+      onStateChange: (snap) => {
+        if (snap.providerState === "loading") {
+          const pct = snap.loadProgress?.progress ? `${Math.round(snap.loadProgress.progress)}%` : "…";
+          statusEl.textContent = `Downloading ${snap.loadProgress?.file ?? ""} ${pct}`;
+        } else if (snap.providerState === "ready") {
+          const lat = snap.lastLatencyMs != null ? ` · ${snap.lastLatencyMs}ms (${snap.source})` : "";
+          statusEl.textContent = `WebGPU ready${lat}`;
+        } else if (snap.providerState === "unsupported") {
+          statusEl.textContent = `History-only (${snap.support?.reason ?? "No WebGPU"})`;
+          loadBtn.disabled = true;
+        } else if (snap.providerState === "error") {
+          statusEl.textContent = `Error: ${snap.error}`;
+        }
+      },
+    });
+
+    const supported = await attached.checkSupport();
+    if (supported) {
+      statusEl.textContent = "WebGPU available (click Enable to load)";
+    }
+
+    presetEl.addEventListener("change", async () => {
+      attached.store.setProvider(createProvider(presetEl.value));
+      const ok = await attached.checkSupport();
+      loadBtn.disabled = !ok;
+      if (ok) statusEl.textContent = "WebGPU available (click Enable to load)";
+    });
+
+    loadBtn.addEventListener("click", async () => {
+      loadBtn.disabled = true;
+      await attached.loadModel();
+      loadBtn.disabled = false;
+      promptEl.focus();
+    });
+
+    clearBtn.addEventListener("click", async () => {
+      await attached.store.clearCache();
+      statusEl.textContent = "Cache cleared";
+    });
+
+    submitBtn.addEventListener("click", () => {
+      if (!promptEl.value.trim()) return;
+      attached.recordPrompt(promptEl.value);
+      promptEl.value = "";
+      promptEl.focus();
+    });
+  </script>
+</body>
+</html>

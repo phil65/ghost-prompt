@@ -1,0 +1,92 @@
+{
+  "name": "ghost-prompt",
+  "version": "0.1.0",
+  "description": "Zero-dependency core for in-browser WebGPU & local-LLM ghost-text prompt and prose autocompletion",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/phil65/ghost-prompt.git"
+  },
+  "homepage": "https://github.com/phil65/ghost-prompt",
+  "bugs": {
+    "url": "https://github.com/phil65/ghost-prompt/issues"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "type": "module",
+  "sideEffects": false,
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./webgpu": {
+      "types": "./dist/webgpu.d.ts",
+      "import": "./dist/webgpu.js"
+    },
+    "./webgpu/worker": {
+      "types": "./dist/webgpu-worker.d.ts",
+      "import": "./dist/webgpu-worker.js"
+    },
+    "./openai": {
+      "types": "./dist/openai.d.ts",
+      "import": "./dist/openai.js"
+    },
+    "./react": {
+      "types": "./dist/react.d.ts",
+      "import": "./dist/react.js"
+    },
+    "./dom": {
+      "types": "./dist/dom.d.ts",
+      "import": "./dist/dom.js"
+    }
+  },
+  "peerDependencies": {
+    "@huggingface/transformers": ">=4.0.0",
+    "react": ">=18"
+  },
+  "peerDependenciesMeta": {
+    "@huggingface/transformers": {
+      "optional": true
+    },
+    "react": {
+      "optional": true
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "bun test",
+    "test:node": "node --test test/node-smoke.mjs",
+    "test:pack": "node test/pack-smoke.mjs",
+    "test:all": "bun run build && bun run typecheck && bun test && bun run test:node && bun run test:pack",
+    "demo": "bun run demo/serve.mjs"
+  },
+  "devDependencies": {
+    "@huggingface/transformers": "^4.3.2",
+    "@types/bun": "^1.3.0",
+    "@types/node": "^22.20.0",
+    "@types/react": "^19.0.0",
+    "typescript": "^5.9.3"
+  },
+  "keywords": [
+    "autocomplete",
+    "ghost-text",
+    "prompt",
+    "webgpu",
+    "transformers-js",
+    "lfm2",
+    "llm",
+    "ai",
+    "browser",
+    "react"
+  ]
+}

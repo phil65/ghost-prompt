@@ -1,0 +1,399 @@
+import { describe, expect, test } from "bun:test";
+import {
+  GhostPromptStore,
+  MODEL_PRESETS,
+  PromptCompleter,
+  PromptHistory,
+  checkWebGpuSupport,
+  computeHealPlan,
+  extractNextWord,
+  formatPromptContext,
+  logSoftmaxAt,
+  sliceTypeahead,
+  topKIndices,
+  trimCompletion,
+  type CompletionProvider,
+  type CompletionRequest,
+  type CompletionResult,
+  type LoadProgress,
+} from "../src/index.js";
+import { OpenAICompatibleProvider } from "../src/openai.js";
+import { WebGpuWorkerProvider, resolveModelId, type WorkerOutboundMessage } from "../src/webgpu.js";
+
+describe("text utilities", () => {
+  test("formatPromptContext returns raw prefix when no conversation tail", () => {
+    expect(formatPromptContext("hello world")).toBe("hello world");
+    expect(formatPromptContext("hello world", [])).toBe("hello world");
+  });
+
+  test("formatPromptContext builds plain Assistant/User framing and truncates long tails", () => {
+    const framed = formatPromptContext("can you add a ", [
+      { role: "assistant", text: "Fixed the auth bug in src/auth.ts." },
+    ]);
+    expect(framed).toBe("Assistant: Fixed the auth bug in src/auth.ts.\n\nUser: can you add a ");
+
+    const longText = "a".repeat(2000);
+    const truncated = formatPromptContext("fix ", [{ role: "assistant", text: longText }], 120);
+    expect(truncated.length).toBeLessThan(160);
+    expect(truncated).toContain("Assistant: …");
+    expect(truncated.endsWith("\n\nUser: fix ")).toBe(true);
+  });
+
+  test("trimCompletion stops at newlines, turn markers, sentence endings, and late commas", () => {
+    expect(trimCompletion("test for this?\nAssistant: Sure!")).toBe("test for this?");
+    expect(trimCompletion("push to main. Then deploy.")).toBe("push to main.");
+    expect(trimCompletion("zusammen, wie das geht", { stopCommaAfterWords: 3 })).toBe(
+      "zusammen, wie das geht",
+    );
+    expect(
+      trimCompletion("fix the memory leak, and then run tests", { stopCommaAfterWords: 3 }),
+    ).toBe("fix the memory leak");
+    expect(
+      trimCompletion("fix the memory leak, and then run tests", { stopCommaAfterWords: 0 }),
+    ).toBe("fix the memory leak, and then run tests");
+    expect(trimCompletion("hello User: ignored")).toBe("hello ");
+  });
+
+  test("extractNextWord peels word-by-word including leading whitespace", () => {
+    expect(extractNextWord("test for this?")).toEqual({ accepted: "test", remaining: " for this?" });
+    expect(extractNextWord(" for this?")).toEqual({ accepted: " for", remaining: " this?" });
+    expect(extractNextWord(" this?")).toEqual({ accepted: " this?", remaining: "" });
+    expect(extractNextWord("")).toEqual({ accepted: "", remaining: "" });
+  });
+
+  test("sliceTypeahead smoothly trims active suggestion when user types matching prefix", () => {
+    expect(sliceTypeahead("commit and p", "commit and ", "push to main")).toBe("ush to main");
+    expect(sliceTypeahead("commit and push", "commit and ", "push")).toBe("");
+    expect(sliceTypeahead("commit and m", "commit and ", "push to main")).toBeNull();
+    expect(sliceTypeahead("commit an", "commit and ", "push")).toBeNull();
+  });
+});
+
+describe("word-boundary token healing & logit math", () => {
+  test("computeHealPlan handles trailing space, multi-token English words, and German compounds", () => {
+    // Trailing space
+    const spaceVocab = ["<bos>", "commit", " and", " "];
+    const spacePlan = computeHealPlan([0, 1, 2, 3], (ids) => ids.map((i) => spaceVocab[i]).join(""));
+    expect(spacePlan).toEqual({
+      poppedCount: 1,
+      tail: " ",
+      fallbackIds: [3],
+      trimmedIds: [0, 1, 2],
+    });
+
+    // Multi-token partial word: "how do we prevent memo" -> [" mem", "o"]
+    const enVocab = ["<bos>", "how", " prevent", " mem", "o"];
+    const enPlan = computeHealPlan([0, 1, 2, 3, 4], (ids) => ids.map((i) => enVocab[i]).join(""));
+    expect(enPlan).toEqual({
+      poppedCount: 2,
+      tail: " memo",
+      fallbackIds: [3, 4],
+      trimmedIds: [0, 1, 2],
+    });
+
+    // German compound: "Vielen Dank für deine Rückm" -> [" Rück", "m"]
+    const deVocab = ["<bos>", "deine", " Rück", "m"];
+    const dePlan = computeHealPlan([0, 1, 2, 3], (ids) => ids.map((i) => deVocab[i]).join(""));
+    expect(dePlan).toEqual({
+      poppedCount: 2,
+      tail: " Rückm",
+      fallbackIds: [2, 3],
+      trimmedIds: [0, 1],
+    });
+
+    // Too short -> null
+    expect(computeHealPlan([0], () => "<bos>")).toBeNull();
+  });
+
+  test("topKIndices and logSoftmaxAt are accurate and numerically stable", () => {
+    const logits = new Float32Array([1000, 1002, 999, -Infinity, 1001]);
+    const top2 = topKIndices(logits, 2);
+    expect(top2.map(([, idx]) => idx)).toEqual([1, 4]);
+
+    const { prob, logProb } = logSoftmaxAt(logits, 1);
+    expect(prob).toBeGreaterThan(0.6);
+    expect(prob).toBeLessThan(0.7);
+    expect(Math.exp(logProb)).toBeCloseTo(prob, 6);
+  });
+});
+
+describe("PromptHistory", () => {
+  test("records deduplicated prompts in recency order and matches prefixes", () => {
+    const hist = new PromptHistory({ storageKey: null, maxItems: 3 });
+    hist.record("commit and push to main");
+    hist.record("run pytest and check ci");
+    hist.record("commit and push to main"); // bumped to most recent
+    expect(hist.list()).toEqual(["commit and push to main", "run pytest and check ci"]);
+
+    expect(hist.match("Commit And ")).toEqual({
+      completion: "push to main",
+      fullPrompt: "commit and push to main",
+    });
+    expect(hist.match("co")).toBeNull(); // below minPrefixLength
+    expect(hist.match("commit and push to main")).toBeNull(); // nothing left to complete
+
+    // Ignores multi-line pastes
+    hist.record("line1\nline2");
+    expect(hist.list()).toHaveLength(2);
+
+    hist.clear();
+    expect(hist.list()).toEqual([]);
+  });
+});
+
+function createMockProvider(
+  fn: (req: CompletionRequest) => Promise<CompletionResult>,
+): CompletionProvider {
+  return {
+    id: "mock",
+    async isSupported() {
+      return { supported: true };
+    },
+    async load() {},
+    complete: fn,
+    async dispose() {},
+  };
+}
+
+describe("PromptCompleter", () => {
+  test("prefers instant history match over model provider", async () => {
+    let modelCalled = false;
+    const completer = new PromptCompleter({
+      history: { storageKey: null },
+      provider: createMockProvider(async () => {
+        modelCalled = true;
+        return { text: "from model", p0: 0.9, geoMeanP: 0.9, source: "model", latencyMs: 10 };
+      }),
+    });
+    completer.recordPrompt("commit and push");
+
+    const res = await completer.complete({ prefix: "commit " });
+    expect(res.source).toBe("history");
+    expect(res.text).toBe("and push");
+    expect(modelCalled).toBe(false);
+  });
+
+  test("applies stricter Turn-1 gating vs Turn-2 gating", async () => {
+    const provider = createMockProvider(async () => ({
+      text: "test for this?",
+      p0: 0.42,
+      geoMeanP: 0.42,
+      source: "model",
+      latencyMs: 50,
+    }));
+    const completer = new PromptCompleter({ history: false, provider, turn1Mode: "strict" });
+
+    // Turn 1: p0=0.42 < 0.55 -> suppressed
+    const t1 = await completer.complete({ prefix: "can you add a " });
+    expect(t1.text).toBe("");
+    expect(t1.source).toBe("none");
+
+    // Turn 2: p0=0.42 >= 0.30 and geo=0.42 >= 0.35 -> shown
+    const t2 = await completer.complete({
+      prefix: "can you add a ",
+      conversationTail: [{ role: "assistant", text: "Fixed auth bug." }],
+    });
+    expect(t2.text).toBe("test for this?");
+    expect(t2.source).toBe("model");
+  });
+});
+
+describe("GhostPromptStore", () => {
+  test("debounces, streams partials, supports zero-flicker typeahead and word accept", async () => {
+    let calls = 0;
+    const provider = createMockProvider(async (req) => {
+      calls++;
+      req.onPartial?.({ text: "test for", p0: 0.9, geoMeanP: 0.85, tokensGenerated: 2 });
+      return {
+        text: "test for this?",
+        p0: 0.9,
+        geoMeanP: 0.8,
+        source: "model",
+        latencyMs: 25,
+      };
+    });
+
+    const store = new GhostPromptStore({
+      provider,
+      history: { storageKey: null },
+      debounceMs: 20,
+      turn1Mode: "normal",
+    });
+
+    expect(await store.loadModel()).toBe(true);
+    expect(store.getSnapshot().providerState).toBe("ready");
+
+    store.updateInput("can you add a ");
+    await new Promise((r) => setTimeout(r, 45));
+    expect(store.getSnapshot().suggestion).toBe("test for this?");
+    expect(calls).toBe(1);
+
+    // Zero-flicker typeahead: typing "te" trims suggestion without calling provider again
+    store.updateInput("can you add a te");
+    expect(store.getSnapshot().suggestion).toBe("st for this?");
+    expect(calls).toBe(1);
+
+    // Word-by-word accept
+    expect(store.acceptWord()).toBe("st");
+    expect(store.getSnapshot().suggestion).toBe(" for this?");
+
+    // Full accept
+    expect(store.accept()).toBe(" for this?");
+    expect(store.getSnapshot().suggestion).toBe("");
+
+    await store.dispose();
+  });
+});
+
+describe("OpenAICompatibleProvider", () => {
+  test("handles /v1/completions with logprobs and /infill FIM mode", async () => {
+    const requests: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const mockFetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      const u = String(url);
+      const body = JSON.parse(String(init?.body ?? "{}"));
+      requests.push({ url: u, body });
+
+      if (u.endsWith("/infill")) {
+        return new Response(
+          JSON.stringify({
+            content: "return a + b;",
+            completion_probabilities: [{ logprob: Math.log(0.8) }, { logprob: Math.log(0.7) }],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          choices: [
+            {
+              text: "push to main",
+              logprobs: { token_logprobs: [Math.log(0.9), Math.log(0.6)] },
+            },
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    }) as typeof fetch;
+
+    const comp = new OpenAICompatibleProvider({
+      baseUrl: "http://127.0.0.1:8080/",
+      model: "lfm2-700m",
+      fetch: mockFetch,
+    });
+    const r1 = await comp.complete({ prefix: "commit and " });
+    expect(requests[0].url).toBe("http://127.0.0.1:8080/v1/completions");
+    expect(r1.text).toBe("push to main");
+    expect(r1.p0).toBeCloseTo(0.9, 3);
+
+    const infill = new OpenAICompatibleProvider({
+      baseUrl: "http://127.0.0.1:8080",
+      model: "qwen2.5-coder",
+      mode: "infill",
+      fetch: mockFetch,
+    });
+    const r2 = await infill.complete({ prefix: "function add(a, b) { ", suffix: " }" });
+    expect(requests[1].url).toBe("http://127.0.0.1:8080/infill");
+    expect(requests[1].body.input_suffix).toBe(" }");
+    expect(r2.text).toBe("return a + b;");
+    expect(r2.p0).toBeCloseTo(0.8, 3);
+  });
+});
+
+describe("WebGpuWorkerProvider & presets", () => {
+  test("resolves presets and checks support cleanly in non-browser runtimes", async () => {
+    expect(resolveModelId("quality")).toBe(MODEL_PRESETS.quality.modelId);
+    expect(resolveModelId("fast")).toBe(MODEL_PRESETS.fast.modelId);
+    expect(resolveModelId("custom/repo")).toBe("custom/repo");
+
+    const support = await checkWebGpuSupport();
+    expect(support.supported).toBe(false);
+  });
+
+  test("bridges init progress, streaming partials, and cancel over worker protocol", async () => {
+    const progressEvents: LoadProgress[] = [];
+    const partialTexts: string[] = [];
+
+    // Mock Worker + navigator.gpu for unit testing protocol flow
+    const prevNav = globalThis.navigator;
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: {
+        userAgent: "Mozilla/5.0 (X11; Linux x86_64)",
+        gpu: {
+          async requestAdapter() {
+            return {
+              features: { has: (f: string) => f === "shader-f16" },
+              info: { vendor: "amd", architecture: "rdna-3" },
+            };
+          },
+        },
+      },
+    });
+
+    try {
+      const mockWorker = {
+        onmessage: null as ((e: MessageEvent<WorkerOutboundMessage>) => void) | null,
+        onerror: null as ((e: ErrorEvent) => void) | null,
+        terminated: false,
+        postMessage(msg: { id: number; type: string }) {
+          queueMicrotask(() => {
+            if (msg.type === "init") {
+              this.onmessage?.({
+                data: { id: msg.id, event: "progress", progress: { status: "progress", progress: 50 } },
+              } as MessageEvent<WorkerOutboundMessage>);
+              this.onmessage?.({
+                data: { id: msg.id, ok: true, result: { loadMs: 100 } },
+              } as MessageEvent<WorkerOutboundMessage>);
+            } else if (msg.type === "complete") {
+              this.onmessage?.({
+                data: {
+                  id: msg.id,
+                  event: "partial",
+                  partial: { text: "push", p0: 0.9, geoMeanP: 0.9, tokensGenerated: 2 },
+                },
+              } as MessageEvent<WorkerOutboundMessage>);
+              this.onmessage?.({
+                data: {
+                  id: msg.id,
+                  ok: true,
+                  result: { text: "push to main", p0: 0.9, geoMeanP: 0.8, source: "model", latencyMs: 42 },
+                },
+              } as MessageEvent<WorkerOutboundMessage>);
+            } else {
+              this.onmessage?.({
+                data: { id: msg.id, ok: true, result: {} },
+              } as MessageEvent<WorkerOutboundMessage>);
+            }
+          });
+        },
+        terminate() {
+          this.terminated = true;
+        },
+      };
+
+      const provider = new WebGpuWorkerProvider({
+        model: "fast",
+        createWorker: () => mockWorker as unknown as Worker,
+      });
+
+      const sup = await provider.isSupported();
+      expect(sup.supported).toBe(true);
+      expect(sup.details?.recommendedDtype).toBe("q4f16");
+
+      await provider.load((p) => progressEvents.push(p));
+      expect(progressEvents).toHaveLength(1);
+
+      const res = await provider.complete({
+        prefix: "commit and ",
+        onPartial: (p) => partialTexts.push(p.text),
+      });
+      expect(partialTexts).toEqual(["push"]);
+      expect(res.text).toBe("push to main");
+
+      await provider.dispose();
+      expect(mockWorker.terminated).toBe(true);
+    } finally {
+      Object.defineProperty(globalThis, "navigator", { configurable: true, value: prevNav });
+    }
+  });
+});
