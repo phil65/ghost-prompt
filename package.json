@@ -81,6 +81,7 @@
     "test:pack": "node test/pack-smoke.mjs",
     "test:e2e": "node test/dom-e2e.mjs && node test/codemirror-e2e.mjs",
     "test:all": "bun run build && bun run typecheck && bun test && bun run test:node && bun run test:pack && bun run test:e2e",
+    "demo:build": "bun run demo/build.mjs",
     "demo": "bun run demo/serve.mjs"
   },
   "devDependencies": {

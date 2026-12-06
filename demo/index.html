@@ -3,19 +3,23 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>ghost-prompt — WebGPU Prompt Autocomplete Demo</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>👻</text></svg>" />
+  <title>ghost-prompt — In-Browser WebGPU Prompt Autocomplete Demo</title>
   <style>
     :root { color-scheme: dark; }
     body {
       font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
       background: #0d1117;
       color: #e6edf3;
-      max-width: 760px;
+      max-width: 780px;
       margin: 40px auto;
       padding: 0 20px;
       line-height: 1.5;
     }
-    h1 { font-size: 1.4rem; margin: 0 0 6px; }
+    header { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+    h1 { font-size: 1.45rem; margin: 0 0 6px; }
+    a { color: #58a6ff; text-decoration: none; font-size: 0.88rem; }
+    a:hover { text-decoration: underline; }
     p.sub { color: #8b949e; margin: 0 0 20px; font-size: 0.92rem; }
     .card {
       background: #161b22;
@@ -70,7 +74,7 @@
       outline: none;
     }
     textarea:focus { border-color: #58a6ff; }
-    .hint { font-size: 0.8rem; color: #8b949e; margin-top: 8px; }
+    .hint { font-size: 0.8rem; color: #8b949e; }
     kbd {
       background: #21262d;
       border: 1px solid #30363d;
@@ -81,8 +85,14 @@
   </style>
 </head>
 <body>
-  <h1>ghost-prompt</h1>
-  <p class="sub">In-browser WebGPU ghost-text prompt &amp; prose autocompletion (LFM2 + local prompt history).</p>
+  <header>
+    <h1>ghost-prompt</h1>
+    <div class="row">
+      <a href="https://github.com/phil65/ghost-prompt">GitHub</a>
+      <a href="https://www.npmjs.com/package/ghost-prompt">npm</a>
+    </div>
+  </header>
+  <p class="sub">100% client-side WebGPU ghost-text prompt &amp; prose autocompletion (LFM2 + static turn-boundary cache + local prompt history). Zero server calls.</p>
 
   <div class="card">
     <div class="row">
@@ -127,155 +137,6 @@
     </div>
   </div>
 
-  <script type="module">
-    import { GhostPromptStore } from "/dist/index.js";
-    import { attachGhostPrompt } from "/dist/dom.js";
-    import { WebGpuWorkerProvider } from "/dist/webgpu.js";
-    import { mountCodeMirror } from "/cm.bundle.mjs";
-
-    const SCENARIOS = {
-      "en-auth": {
-        text: "I fixed the token refresh race condition in `src/auth.ts` by deduplicating concurrent refresh calls with a shared in-flight promise.",
-        hints: ["src/auth.ts", "test/auth.test.ts", "refreshToken()"],
-      },
-      "de-deploy": {
-        text: "Es gibt drei Deployment-Optionen: lokal per llama-server mit Vulkan, im Browser über WebGPU mit transformers.js, oder auf einem GPU-Server mit vLLM.",
-        hints: ["llama-server", "transformers.js", "vLLM"],
-      },
-      "en-mem": {
-        text: "WebGPU buffers for past_key_values are not automatically garbage-collected by JavaScript.",
-        hints: ["src/webgpu-worker.ts", "DynamicCache.dispose()"],
-      },
-      none: { text: "", hints: [] },
-    };
-
-    const presetEl = document.getElementById("preset");
-    const editorModeEl = document.getElementById("editorMode");
-    const loadBtn = document.getElementById("loadBtn");
-    const clearBtn = document.getElementById("clearBtn");
-    const statusEl = document.getElementById("status");
-    const scenarioEl = document.getElementById("scenario");
-    const assistantBox = document.getElementById("assistantBox");
-    const cmHost = document.getElementById("cmHost");
-    const taHost = document.getElementById("taHost");
-    const promptEl = document.getElementById("prompt");
-    const submitBtn = document.getElementById("submitBtn");
-
-    function createProvider(preset) {
-      return new WebGpuWorkerProvider({
-        model: preset,
-        wasmPaths: "/ort/",
-        createWorker: () => new Worker("/worker.bundle.mjs", { type: "module" }),
-      });
-    }
-
-    function currentContext() {
-      const sc = SCENARIOS[scenarioEl.value];
-      return {
-        tail: sc.text ? [{ role: "assistant", text: sc.text }] : [],
-        hints: sc.hints,
-      };
-    }
-
-    function updateScenario() {
-      const sc = SCENARIOS[scenarioEl.value];
-      assistantBox.style.display = sc.text ? "block" : "none";
-      assistantBox.textContent = sc.text
-        ? `Context: ${sc.hints.join(", ")}\nAssistant: ${sc.text}`
-        : "";
-    }
-    scenarioEl.addEventListener("change", () => {
-      updateScenario();
-      const ctx = currentContext();
-      void store.prewarm(ctx.tail, ctx.hints);
-    });
-    updateScenario();
-
-    // Shared store powers BOTH editors so switching between CodeMirror 6 and <textarea> keeps the loaded model!
-    const store = new GhostPromptStore({
-      provider: createProvider(presetEl.value),
-    });
-
-    store.subscribe(() => {
-      const snap = store.getSnapshot();
-      if (snap.providerState === "loading") {
-        const pct = snap.loadProgress?.progress ? `${Math.round(snap.loadProgress.progress)}%` : "…";
-        statusEl.textContent = `Downloading ${snap.loadProgress?.file ?? ""} ${pct}`;
-      } else if (snap.providerState === "ready") {
-        const lat = snap.lastLatencyMs != null ? ` · ${snap.lastLatencyMs}ms (${snap.source})` : "";
-        statusEl.textContent = `WebGPU ready${lat}`;
-      } else if (snap.providerState === "unsupported") {
-        statusEl.textContent = `History-only (${snap.support?.reason ?? "No WebGPU"})`;
-        loadBtn.disabled = true;
-      } else if (snap.providerState === "error") {
-        statusEl.textContent = `Error: ${snap.error}`;
-      }
-    });
-
-    const cm = mountCodeMirror(cmHost, {
-      store,
-      getConversationTail: () => currentContext().tail,
-      getContextHints: () => currentContext().hints,
-    });
-
-    const ta = attachGhostPrompt(promptEl, {
-      store,
-      getConversationTail: () => currentContext().tail,
-      getContextHints: () => currentContext().hints,
-    });
-
-    function syncEditorMode() {
-      store.dismiss();
-      const isCm = editorModeEl.value === "codemirror";
-      cmHost.style.display = isCm ? "block" : "none";
-      taHost.style.display = isCm ? "none" : "block";
-      if (isCm) cm.view.focus();
-      else promptEl.focus();
-    }
-    editorModeEl.addEventListener("change", syncEditorMode);
-
-    const supported = await store.checkSupport();
-    if (supported) {
-      statusEl.textContent = "WebGPU available (click Enable to load)";
-    }
-
-    presetEl.addEventListener("change", async () => {
-      store.setProvider(createProvider(presetEl.value));
-      const ok = await store.checkSupport();
-      loadBtn.disabled = !ok;
-      if (ok) statusEl.textContent = "WebGPU available (click Enable to load)";
-    });
-
-    loadBtn.addEventListener("click", async () => {
-      loadBtn.disabled = true;
-      const ok = await store.loadModel();
-      loadBtn.disabled = false;
-      if (ok) {
-        const ctx = currentContext();
-        void store.prewarm(ctx.tail, ctx.hints);
-      }
-      if (editorModeEl.value === "codemirror") cm.view.focus();
-      else promptEl.focus();
-    });
-
-    clearBtn.addEventListener("click", async () => {
-      await store.clearCache();
-      statusEl.textContent = "Cache cleared";
-    });
-
-    submitBtn.addEventListener("click", () => {
-      const isCm = editorModeEl.value === "codemirror";
-      const val = isCm ? cm.getValue() : promptEl.value;
-      if (!val.trim()) return;
-      store.recordPrompt(val);
-      if (isCm) {
-        cm.setValue("");
-        cm.view.focus();
-      } else {
-        promptEl.value = "";
-        promptEl.focus();
-      }
-    });
-  </script>
+  <script type="module" src="./app.bundle.mjs"></script>
 </body>
 </html>

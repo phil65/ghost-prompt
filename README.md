@@ -2,6 +2,8 @@
 
 Zero-dependency core for in-browser **WebGPU** and **local-LLM** ghost-text prompt & prose autocompletion.
 
+**[Try the live WebGPU demo → https://phil65.github.io/ghost-prompt/](https://phil65.github.io/ghost-prompt/)** *(runs 100% locally in your browser; CodeMirror 6 & `<textarea>`)*
+
 Designed for AI chat composers, agent UIs, and writing tools that want Gmail Smart Compose / Copilot-style inline ghost text with:
 - **Zero server inference cost & zero network RTT** on WebGPU desktops (`LFM2-700M` / `LFM2-350M` via `@huggingface/transformers` v4 in a Web Worker)
 - **Static turn-boundary KV/conv caching (`prewarm()`)** cutting 300-token WebGPU latency by **65%** (`1,831 ms → 633 ms`) with **zero VRAM leaks** across rapid cancel cycles
@@ -175,7 +177,7 @@ No `Cross-Origin-Opener-Policy` / `Cross-Origin-Embedder-Policy` headers are req
 
 ## Interactive Demo
 
-Try both **CodeMirror 6** and **`<textarea>`** live on a shared WebGPU model:
+Try the hosted demo at **[phil65.github.io/ghost-prompt](https://phil65.github.io/ghost-prompt/)**, or run it locally (with both **CodeMirror 6** and **`<textarea>`** on a shared WebGPU model):
 
 ```bash
 bun run demo

@@ -3,3 +3,4 @@ dist/
 *.tgz
 demo/worker.bundle.mjs
 demo/cm.bundle.mjs
+demo-dist/
