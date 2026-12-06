@@ -155,6 +155,14 @@
       });
     }
 
+    function currentContext() {
+      const sc = SCENARIOS[scenarioEl.value];
+      return {
+        tail: sc.text ? [{ role: "assistant", text: sc.text }] : [],
+        hints: sc.hints,
+      };
+    }
+
     function updateScenario() {
       const sc = SCENARIOS[scenarioEl.value];
       assistantBox.style.display = sc.text ? "block" : "none";
@@ -162,16 +170,17 @@
         ? `Context: ${sc.hints.join(", ")}\nAssistant: ${sc.text}`
         : "";
     }
-    scenarioEl.addEventListener("change", updateScenario);
+    scenarioEl.addEventListener("change", () => {
+      updateScenario();
+      const ctx = currentContext();
+      void attached.store.prewarm(ctx.tail, ctx.hints);
+    });
     updateScenario();
 
     const attached = attachGhostPrompt(promptEl, {
       provider: createProvider(presetEl.value),
-      getConversationTail: () => {
-        const sc = SCENARIOS[scenarioEl.value];
-        return sc.text ? [{ role: "assistant", text: sc.text }] : [];
-      },
-      getContextHints: () => SCENARIOS[scenarioEl.value].hints,
+      getConversationTail: () => currentContext().tail,
+      getContextHints: () => currentContext().hints,
       onStateChange: (snap) => {
         if (snap.providerState === "loading") {
           const pct = snap.loadProgress?.progress ? `${Math.round(snap.loadProgress.progress)}%` : "…";
@@ -202,8 +211,12 @@
 
     loadBtn.addEventListener("click", async () => {
       loadBtn.disabled = true;
-      await attached.loadModel();
+      const ok = await attached.loadModel();
       loadBtn.disabled = false;
+      if (ok) {
+        const ctx = currentContext();
+        void attached.store.prewarm(ctx.tail, ctx.hints);
+      }
       promptEl.focus();
     });
 

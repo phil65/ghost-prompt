@@ -41,9 +41,17 @@ export type WorkerInboundMessage =
     }
   | {
       id: number;
+      type: "prewarm";
+      payload: {
+        staticPrefix: string;
+      };
+    }
+  | {
+      id: number;
       type: "complete";
       payload: {
         prompt: string;
+        staticPrefix?: string;
         maxTokens: number;
         streamPartials: boolean;
       };
@@ -128,6 +136,11 @@ export class WebGpuWorkerProvider implements CompletionProvider {
     this.loaded = true;
   }
 
+  async prewarm(staticPrefix: string): Promise<void> {
+    if (!this.loaded || !staticPrefix) return;
+    await this.call("prewarm", { staticPrefix });
+  }
+
   async complete(request: CompletionRequest): Promise<CompletionResult> {
     if (request.signal?.aborted) {
       return { text: "", p0: 0, geoMeanP: 0, source: "none", latencyMs: 0, aborted: true };
@@ -145,10 +158,15 @@ export class WebGpuWorkerProvider implements CompletionProvider {
     request.signal?.addEventListener("abort", onAbort, { once: true });
 
     try {
+      const staticPrefix =
+        request.staticPrefix && request.prefix.startsWith(request.staticPrefix)
+          ? request.staticPrefix
+          : undefined;
       const result = (await this.call(
         "complete",
         {
           prompt: request.prefix,
+          staticPrefix,
           maxTokens: request.maxTokens ?? 8,
           streamPartials: Boolean(request.onPartial),
         },

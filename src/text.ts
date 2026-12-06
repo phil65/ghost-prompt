@@ -1,19 +1,23 @@
 import type { ConversationTurn } from "./types.js";
 
+export interface SplitPromptContext {
+  /** Static cacheable turn prefix ending cleanly at `"User:"` (no trailing space), or `""` on Turn 1. */
+  staticPrefix: string;
+  /** Dynamic user draft (prefixed with `" "` when `staticPrefix` is non-empty). */
+  draft: string;
+}
+
 /**
- * Formats optional workspace hints + conversation context + current user draft into plain
- * `Context: ...\n\nAssistant: ...\n\nUser: <draft>` framing without chat-template special tokens.
- *
- * Empirically, omitting `<|im_start|>`/`<|im_end|>` keeps SFT models (such as LFM2 and
- * SmolLM2-Instruct) in pure text-continuation mode while leveraging their familiarity with
- * natural human follow-up prompts.
+ * Splits optional workspace hints + conversation context + current user draft into a static
+ * cacheable prefix (`"Context: ...\n\nAssistant: ...\n\nUser:"`, with no trailing space so BPE
+ * word merges stay aligned across keystrokes) and the dynamic user draft (`" " + prefix`).
  */
-export function formatPromptContext(
+export function splitPromptContext(
   prefix: string,
   conversationTail?: ConversationTurn[],
   maxContextChars = 1400,
   contextHints?: readonly string[],
-): string {
+): SplitPromptContext {
   const cleanHints = (contextHints ?? [])
     .map((h) => h.trim())
     .filter((h) => h.length > 0)
@@ -52,10 +56,36 @@ export function formatPromptContext(
   if (formattedTurns.length > 0) sections.push(...formattedTurns);
 
   if (sections.length === 0) {
-    return prefix;
+    return { staticPrefix: "", draft: prefix };
   }
 
-  return `${sections.join("\n\n")}\n\nUser: ${prefix}`;
+  return {
+    staticPrefix: `${sections.join("\n\n")}\n\nUser:`,
+    draft: ` ${prefix}`,
+  };
+}
+
+/**
+ * Formats optional workspace hints + conversation context + current user draft into plain
+ * `Context: ...\n\nAssistant: ...\n\nUser: <draft>` framing without chat-template special tokens.
+ *
+ * Empirically, omitting `<|im_start|>`/`<|im_end|>` keeps SFT models (such as LFM2 and
+ * SmolLM2-Instruct) in pure text-continuation mode while leveraging their familiarity with
+ * natural human follow-up prompts.
+ */
+export function formatPromptContext(
+  prefix: string,
+  conversationTail?: ConversationTurn[],
+  maxContextChars = 1400,
+  contextHints?: readonly string[],
+): string {
+  const { staticPrefix, draft } = splitPromptContext(
+    prefix,
+    conversationTail,
+    maxContextChars,
+    contextHints,
+  );
+  return staticPrefix + draft;
 }
 
 export interface TrimCompletionOptions {

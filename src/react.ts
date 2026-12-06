@@ -46,6 +46,8 @@ export interface UseGhostPromptResult extends GhostPromptSnapshot {
   checkSupport: () => Promise<boolean>;
   /** Opt in and load/download the configured model provider. */
   loadModel: () => Promise<boolean>;
+  /** Proactively prefill the static turn-boundary cache for the current conversation context. */
+  prewarm: () => Promise<void>;
   /** Clear cached model weights from browser storage. */
   clearCache: () => Promise<void>;
   /** Underlying reactive store instance. */
@@ -195,6 +197,7 @@ export function useGhostPrompt(options: UseGhostPromptOptions): UseGhostPromptRe
     recordPrompt,
     checkSupport: () => store.checkSupport(),
     loadModel: () => store.loadModel(),
+    prewarm: () => store.prewarm(tailRef.current, hintsRef.current),
     clearCache: () => store.clearCache(),
     store,
   };

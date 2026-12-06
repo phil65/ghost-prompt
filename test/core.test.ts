@@ -10,6 +10,7 @@ import {
   formatPromptContext,
   logSoftmaxAt,
   sliceTypeahead,
+  splitPromptContext,
   topKIndices,
   trimCompletion,
   type CompletionProvider,
@@ -50,6 +51,20 @@ describe("text utilities", () => {
 
     const turn1Hints = formatPromptContext("check ", [], 1400, ["src/cache.ts"]);
     expect(turn1Hints).toBe("Context: src/cache.ts\n\nUser: check ");
+
+    // splitPromptContext ends cleanly on "User:" (no trailing space) for exact BPE KV-cache alignment
+    const split = splitPromptContext(
+      "add tests",
+      [{ role: "assistant", text: "Done." }],
+      1400,
+      ["src/auth.ts"],
+    );
+    expect(split.staticPrefix).toBe("Context: src/auth.ts\n\nAssistant: Done.\n\nUser:");
+    expect(split.staticPrefix.endsWith(" ")).toBe(false);
+    expect(split.draft).toBe(" add tests");
+    expect(split.staticPrefix + split.draft).toBe(
+      formatPromptContext("add tests", [{ role: "assistant", text: "Done." }], 1400, ["src/auth.ts"]),
+    );
   });
 
   test("trimCompletion stops at newlines, turn markers, sentence endings, and late commas", () => {
@@ -362,6 +377,68 @@ describe("OpenAICompatibleProvider", () => {
     expect(r2.text).toBe("return a + b;");
     expect(r2.p0).toBeCloseTo(0.8, 3);
   });
+
+  test("streams SSE chunks progressively for /v1/completions and /infill with abort support", async () => {
+    const enc = new TextEncoder();
+    const makeStream = (chunks: string[]) =>
+      new ReadableStream<Uint8Array>({
+        start(ctrl) {
+          for (const c of chunks) ctrl.enqueue(enc.encode(c));
+          ctrl.close();
+        },
+      });
+
+    const mockFetch = (async (url: string | URL | Request) => {
+      const u = String(url);
+      if (u.endsWith("/infill")) {
+        return new Response(
+          makeStream([
+            `data: {"content":"return ","completion_probabilities":[{"logprob":${Math.log(0.9)}}]}\n\n`,
+            `data: {"content":"a + b;","stop":true,"completion_probabilities":[{"logprob":${Math.log(0.8)}}]}\n\n`,
+          ]),
+          { status: 200, headers: { "content-type": "text/event-stream" } },
+        );
+      }
+      // Deliberately split an SSE line across two TCP chunks
+      return new Response(
+        makeStream([
+          `data: {"choices":[{"text":"push ","logprobs":{"token_logprobs":[${Math.log(0.95)}]}}]}\n\ndata: {"cho`,
+          `ices":[{"text":"to main","logprobs":{"token_logprobs":[${Math.log(0.85)}]}}]}\n\ndata: [DONE]\n\n`,
+        ]),
+        { status: 200, headers: { "content-type": "text/event-stream" } },
+      );
+    }) as typeof fetch;
+
+    const partials: string[] = [];
+    const comp = new OpenAICompatibleProvider({
+      baseUrl: "http://127.0.0.1:8080",
+      model: "lfm2-700m",
+      fetch: mockFetch,
+    });
+    const r1 = await comp.complete({
+      prefix: "commit and ",
+      onPartial: (p) => partials.push(p.text),
+    });
+    expect(partials).toEqual(["push ", "push to main"]);
+    expect(r1.text).toBe("push to main");
+    expect(r1.p0).toBeCloseTo(0.95, 3);
+
+    const infillPartials: string[] = [];
+    const infill = new OpenAICompatibleProvider({
+      baseUrl: "http://127.0.0.1:8080",
+      model: "qwen2.5-coder",
+      mode: "infill",
+      fetch: mockFetch,
+    });
+    const r2 = await infill.complete({
+      prefix: "function add(a, b) { ",
+      suffix: " }",
+      onPartial: (p) => infillPartials.push(p.text),
+    });
+    expect(infillPartials).toEqual(["return ", "return a + b;"]);
+    expect(r2.text).toBe("return a + b;");
+    expect(r2.p0).toBeCloseTo(0.9, 3);
+  });
 });
 
 describe("WebGpuWorkerProvider & presets", () => {
@@ -396,11 +473,13 @@ describe("WebGpuWorkerProvider & presets", () => {
     });
 
     try {
+      const seenMsgs: Array<{ type: string; payload?: Record<string, unknown> }> = [];
       const mockWorker = {
         onmessage: null as ((e: MessageEvent<WorkerOutboundMessage>) => void) | null,
         onerror: null as ((e: ErrorEvent) => void) | null,
         terminated: false,
-        postMessage(msg: { id: number; type: string }) {
+        postMessage(msg: { id: number; type: string; payload?: Record<string, unknown> }) {
+          seenMsgs.push({ type: msg.type, payload: msg.payload });
           queueMicrotask(() => {
             if (msg.type === "init") {
               this.onmessage?.({
@@ -448,12 +527,18 @@ describe("WebGpuWorkerProvider & presets", () => {
       await provider.load((p) => progressEvents.push(p));
       expect(progressEvents).toHaveLength(1);
 
+      await provider.prewarm("Assistant: Done.\n\nUser:");
+      expect(seenMsgs.some((m) => m.type === "prewarm" && m.payload?.staticPrefix === "Assistant: Done.\n\nUser:")).toBe(true);
+
       const res = await provider.complete({
-        prefix: "commit and ",
+        prefix: "Assistant: Done.\n\nUser: commit and ",
+        staticPrefix: "Assistant: Done.\n\nUser:",
         onPartial: (p) => partialTexts.push(p.text),
       });
       expect(partialTexts).toEqual(["push"]);
       expect(res.text).toBe("push to main");
+      const completeMsg = seenMsgs.find((m) => m.type === "complete");
+      expect(completeMsg?.payload?.staticPrefix).toBe("Assistant: Done.\n\nUser:");
 
       await provider.dispose();
       expect(mockWorker.terminated).toBe(true);

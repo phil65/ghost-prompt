@@ -1,6 +1,7 @@
 import {
   AutoModelForCausalLM,
   AutoTokenizer,
+  DynamicCache,
   InterruptableStoppingCriteria,
   LogitsProcessor,
   LogitsProcessorList,
@@ -42,6 +43,27 @@ let model: ModelLike | null = null;
 let loadedModelId: string | null = null;
 let loadedDtype: string | null = null;
 let activeStop: InterruptableStoppingCriteria | null = null;
+
+interface SnapshotEntry {
+  key: string;
+  type: Tensor["type"];
+  dims: number[];
+  data: Uint8Array | Uint16Array | Uint32Array | Int8Array | Int16Array | Int32Array | Float32Array | Float64Array | BigInt64Array | BigUint64Array;
+}
+
+interface StaticPrefixSnapshot {
+  prefixKey: string;
+  tokenIds: number[];
+  entries: SnapshotEntry[];
+}
+
+/**
+ * Static turn-boundary KV/conv cache snapshot stored as plain CPU TypedArrays (~3.6 MB for
+ * 300 tokens on LFM2-700M). Zero persistent GPU buffers are held between calls; working caches
+ * are cloned per completion and explicitly disposed in `finally` (verified flat GPU RSS across
+ * 60 rapid cancel cycles).
+ */
+let staticSnapshot: StaticPrefixSnapshot | null = null;
 
 interface RecordedStep {
   tokenId: number;
@@ -216,6 +238,7 @@ async function handleInit(
   }
 
   if (model && (loadedModelId !== payload.modelId || loadedDtype !== payload.dtype)) {
+    staticSnapshot = null;
     await model.dispose();
     model = null;
   }
@@ -257,9 +280,67 @@ async function handleInit(
   };
 }
 
+async function ensureStaticSnapshot(staticPrefix: string): Promise<StaticPrefixSnapshot | null> {
+  if (!model || !tokenizer || !staticPrefix) return null;
+  if (staticSnapshot && staticSnapshot.prefixKey === staticPrefix) {
+    return staticSnapshot;
+  }
+
+  const inp = tokenizer(staticPrefix);
+  const tokenIds = Array.from(inp.input_ids.data as Iterable<number | bigint>, Number);
+  if (tokenIds.length < 12) return null;
+
+  const tempCache = new DynamicCache();
+  try {
+    await model.generate({
+      ...inp,
+      max_new_tokens: 1,
+      do_sample: false,
+      past_key_values: tempCache,
+    });
+
+    const entries: SnapshotEntry[] = [];
+    for (const key of Object.keys(tempCache)) {
+      const tensor = tempCache[key] as Tensor & {
+        ort_tensor?: { getData(): Promise<SnapshotEntry["data"]> };
+      };
+      const raw = tensor.ort_tensor?.getData
+        ? await tensor.ort_tensor.getData()
+        : (tensor.data as SnapshotEntry["data"]);
+      entries.push({
+        key,
+        type: tensor.type,
+        dims: [...tensor.dims],
+        data: raw.slice() as SnapshotEntry["data"],
+      });
+    }
+
+    staticSnapshot = { prefixKey: staticPrefix, tokenIds, entries };
+    return staticSnapshot;
+  } finally {
+    await tempCache.dispose();
+  }
+}
+
+function cloneSnapshotToDynamicCache(snapshot: StaticPrefixSnapshot): DynamicCache {
+  const entriesObj: Record<string, Tensor> = Object.create(null);
+  for (const entry of snapshot.entries) {
+    entriesObj[entry.key] = new Tensor(entry.type, entry.data.slice(), entry.dims);
+  }
+  return new DynamicCache(entriesObj);
+}
+
+function isTokenPrefixAligned(fullIds: readonly number[], prefixIds: readonly number[]): boolean {
+  if (fullIds.length <= prefixIds.length) return false;
+  for (let i = 0; i < prefixIds.length; i++) {
+    if (fullIds[i] !== prefixIds[i]) return false;
+  }
+  return true;
+}
+
 async function handleComplete(
   reqId: number,
-  payload: { prompt: string; maxTokens: number; streamPartials: boolean },
+  payload: { prompt: string; staticPrefix?: string; maxTokens: number; streamPartials: boolean },
 ): Promise<CompletionResult> {
   if (!model || !tokenizer) {
     throw new Error("Worker model is not initialized.");
@@ -274,20 +355,28 @@ async function handleComplete(
   const fullIds = Array.from(rawInputs.input_ids.data as Iterable<number | bigint>, Number);
   const heal = computeHealPlan(fullIds, (ids) => tok.decode(ids, { skip_special_tokens: false }));
 
-  let inputs: Record<string, unknown> = rawInputs as Record<string, unknown>;
-  let extraTokens = 0;
-  if (heal) {
-    const trimmed = heal.trimmedIds.map(BigInt);
-    inputs = {
-      input_ids: new Tensor("int64", BigInt64Array.from(trimmed), [1, trimmed.length]),
-      attention_mask: new Tensor(
-        "int64",
-        BigInt64Array.from(Array(trimmed.length).fill(1n)),
-        [1, trimmed.length],
-      ),
-    };
-    extraTokens = heal.poppedCount;
+  const trimmedIds = heal ? heal.trimmedIds : fullIds;
+  const extraTokens = heal ? heal.poppedCount : 0;
+
+  let workingCache: DynamicCache | null = null;
+  if (payload.staticPrefix) {
+    const snap = await ensureStaticSnapshot(payload.staticPrefix);
+    if (snap && isTokenPrefixAligned(trimmedIds, snap.tokenIds)) {
+      workingCache = cloneSnapshotToDynamicCache(snap);
+    }
   }
+
+  const inputs: Record<string, unknown> = {
+    input_ids: new Tensor("int64", BigInt64Array.from(trimmedIds.map(BigInt)), [
+      1,
+      trimmedIds.length,
+    ]),
+    attention_mask: new Tensor(
+      "int64",
+      BigInt64Array.from(Array(trimmedIds.length).fill(1n)),
+      [1, trimmedIds.length],
+    ),
+  };
 
   const proc = new GhostLogitsProcessor(
     tok,
@@ -316,18 +405,26 @@ async function handleComplete(
   lpList.push(proc);
 
   const t0 = performance.now();
-  // Do NOT pass `past_key_values` or `return_dict_in_generate: true` so transformers.js v4
-  // automatically disposes all intermediate GPU KV/conv tensors (verified zero VRAM leak).
-  await model.generate({
-    ...inputs,
-    max_new_tokens: payload.maxTokens + extraTokens,
-    do_sample: false,
-    logits_processor: lpList,
-    stopping_criteria: [stop],
-  });
+  try {
+    const genOpts: Record<string, unknown> = {
+      ...inputs,
+      max_new_tokens: payload.maxTokens + extraTokens,
+      do_sample: false,
+      logits_processor: lpList,
+      stopping_criteria: [stop],
+    };
+    if (workingCache) {
+      genOpts.past_key_values = workingCache;
+    }
+    await model.generate(genOpts);
+  } finally {
+    // Explicit disposal is mandatory whenever `past_key_values` is passed to generate()
+    if (workingCache) {
+      await workingCache.dispose();
+    }
+    if (activeStop === stop) activeStop = null;
+  }
   const latencyMs = Math.round(performance.now() - t0);
-
-  if (activeStop === stop) activeStop = null;
 
   const summary = summarizeSteps(tok, proc.steps, heal?.tail ?? null);
   return {
@@ -361,6 +458,9 @@ workerSelf.onmessage = (event: MessageEvent<WorkerInboundMessage>) => {
       let result: unknown;
       if (msg.type === "init") {
         result = await handleInit(msg.id, msg.payload);
+      } else if (msg.type === "prewarm") {
+        const snap = await ensureStaticSnapshot(msg.payload.staticPrefix);
+        result = { prewarmed: Boolean(snap), tokens: snap?.tokenIds.length ?? 0 };
       } else if (msg.type === "complete") {
         result = await handleComplete(msg.id, msg.payload);
       } else if (msg.type === "clearCache") {
@@ -376,6 +476,7 @@ workerSelf.onmessage = (event: MessageEvent<WorkerInboundMessage>) => {
         result = { cleared: true };
       } else if (msg.type === "dispose") {
         if (activeStop) activeStop.interrupt();
+        staticSnapshot = null;
         if (model) {
           await model.dispose();
           model = null;

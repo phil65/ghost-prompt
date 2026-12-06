@@ -1,10 +1,11 @@
 import { PromptHistory } from "./history.js";
-import { formatPromptContext, trimCompletion } from "./text.js";
+import { splitPromptContext, trimCompletion } from "./text.js";
 import type {
   CompleterOptions,
   CompletionProvider,
   CompletionRequest,
   CompletionResult,
+  ConversationTurn,
   LoadProgress,
   SupportStatus,
   Thresholds,
@@ -85,6 +86,22 @@ export class PromptCompleter {
     await this.provider.clearCache();
   }
 
+  /** Proactively prefill the static conversation prefix (e.g. when an assistant message finishes). */
+  async prewarm(
+    conversationTail?: ConversationTurn[],
+    contextHints?: readonly string[],
+  ): Promise<void> {
+    if (!this.provider?.prewarm) return;
+    const { staticPrefix } = splitPromptContext(
+      "",
+      conversationTail,
+      this.maxContextChars,
+      contextHints,
+    );
+    if (!staticPrefix) return;
+    await this.provider.prewarm(staticPrefix);
+  }
+
   async complete(request: CompletionRequest): Promise<CompletionResult> {
     const t0 = performance.now();
     const { prefix, conversationTail, contextHints, recentPrompts, signal } = request;
@@ -132,16 +149,18 @@ export class PromptCompleter {
     const minGeoMeanP = request.minGeoMeanP ?? tier.minGeoMeanP;
     const stopCommaAfterWords = request.stopCommaAfterWords ?? this.stopCommaAfterWords;
 
-    const framedPrefix = formatPromptContext(
+    const { staticPrefix, draft } = splitPromptContext(
       prefix,
       conversationTail,
       this.maxContextChars,
       contextHints,
     );
+    const framedPrefix = staticPrefix + draft;
 
     const raw = await this.provider.complete({
       ...request,
       prefix: framedPrefix,
+      staticPrefix: staticPrefix || undefined,
       maxTokens,
       minP0,
       minGeoMeanP,

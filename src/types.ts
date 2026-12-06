@@ -32,8 +32,14 @@ export interface CompletionPartial {
 }
 
 export interface CompletionRequest {
-  /** Text typed so far (before the cursor). */
+  /** Text typed so far (before the cursor), or full framed prompt when sent to a provider. */
   prefix: string;
+  /**
+   * Optional static leading slice of `prefix` ending on a clean token boundary (no trailing space),
+   * e.g. `"Context: ...\n\nAssistant: ...\n\nUser:"`. Providers that support prefix KV caching
+   * (such as `WebGpuWorkerProvider`) can prefill this once per turn and reuse it across keystrokes.
+   */
+  staticPrefix?: string;
   /** Optional text after the cursor (used by FIM-capable providers). */
   suffix?: string;
   /** Recent conversation turns for Turn 2+ context-aware prompt completion. */
@@ -75,6 +81,8 @@ export interface CompletionProvider {
   readonly id: string;
   isSupported(): Promise<SupportStatus>;
   load?(onProgress?: (progress: LoadProgress) => void): Promise<void>;
+  /** Optional proactive prefill of a static turn-boundary prefix (e.g. when assistant finishes replying). */
+  prewarm?(staticPrefix: string): Promise<void>;
   complete(request: CompletionRequest): Promise<CompletionResult>;
   clearCache?(): Promise<void>;
   dispose(): Promise<void>;

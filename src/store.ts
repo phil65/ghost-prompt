@@ -282,6 +282,15 @@ export class GhostPromptStore {
     this.dismiss();
   }
 
+  /** Proactively prefill the static turn-boundary cache (call when the assistant finishes replying). */
+  async prewarm(
+    conversationTail?: ConversationTurn[],
+    contextHints?: readonly string[],
+  ): Promise<void> {
+    if (this.disposed || this.snapshot.providerState !== "ready") return;
+    await this.completer.prewarm(conversationTail, contextHints);
+  }
+
   async clearCache(): Promise<void> {
     await this.completer.clearModelCache();
   }

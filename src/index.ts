@@ -22,7 +22,9 @@ export {
   extractNextWord,
   formatPromptContext,
   sliceTypeahead,
+  splitPromptContext,
   trimCompletion,
+  type SplitPromptContext,
   type TrimCompletionOptions,
 } from "./text.js";
 export {

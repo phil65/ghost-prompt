@@ -20,6 +20,8 @@ export interface OpenAICompatibleOptions {
    * - `"infill"`: `llama-server` native FIM `POST {baseUrl}/infill` (uses `prefix` + `suffix`)
    */
   mode?: "completions" | "infill";
+  /** Use SSE `stream: true` when `request.onPartial` is supplied (default `true`). */
+  stream?: boolean;
   /** Stop sequences passed to the server. */
   stop?: string[];
   /** Custom `fetch` implementation (useful for tests or proxying). */
@@ -39,6 +41,7 @@ interface OpenAICompletionResponse {
 
 interface LlamaInfillResponse {
   content?: string;
+  stop?: boolean;
   completion_probabilities?: Array<{
     logprob?: number;
     probs?: Array<{ logprob?: number }>;
@@ -63,9 +66,106 @@ function summarizeLogprobs(logprobs: number[]): { p0: number; geoMeanP: number }
   };
 }
 
+function extractInfillLogprobs(data: LlamaInfillResponse): number[] {
+  return (data.completion_probabilities ?? [])
+    .map((item) => item.logprob ?? item.probs?.[0]?.logprob)
+    .filter((v): v is number => typeof v === "number");
+}
+
+async function consumeSseStream(
+  body: ReadableStream<Uint8Array>,
+  mode: "completions" | "infill",
+  request: CompletionRequest,
+): Promise<{ text: string; logprobs: number[]; aborted: boolean }> {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let text = "";
+  const logprobs: number[] = [];
+  let tokenCount = 0;
+
+  const onAbort = () => {
+    void reader.cancel().catch(() => {});
+  };
+  request.signal?.addEventListener("abort", onAbort, { once: true });
+
+  try {
+    while (true) {
+      if (request.signal?.aborted) {
+        return { text: "", logprobs, aborted: true };
+      }
+      const { value, done } = await reader.read();
+      if (done) break;
+
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() ?? "";
+
+      for (const rawLine of lines) {
+        const line = rawLine.trim();
+        if (!line || !line.startsWith("data:")) continue;
+        const payload = line.slice(5).trim();
+        if (!payload || payload === "[DONE]") continue;
+
+        let parsed: OpenAICompletionResponse & LlamaInfillResponse;
+        try {
+          parsed = JSON.parse(payload);
+        } catch {
+          continue;
+        }
+
+        let delta = "";
+        let chunkLps: number[] = [];
+
+        if (mode === "infill") {
+          delta = parsed.content ?? "";
+          chunkLps = extractInfillLogprobs(parsed);
+        } else {
+          const choice = parsed.choices?.[0];
+          delta = choice?.text ?? "";
+          chunkLps = (choice?.logprobs?.token_logprobs ?? []).filter(
+            (v): v is number => typeof v === "number",
+          );
+        }
+
+        if (chunkLps.length > 0) {
+          logprobs.push(...chunkLps);
+        }
+        if (delta) {
+          text += delta;
+          tokenCount += Math.max(1, chunkLps.length);
+          const { p0, geoMeanP } = summarizeLogprobs(logprobs);
+          request.onPartial?.({
+            text,
+            p0,
+            geoMeanP,
+            tokensGenerated: tokenCount,
+          });
+        }
+
+        if (mode === "infill" && parsed.stop) {
+          return { text, logprobs, aborted: false };
+        }
+      }
+    }
+
+    return {
+      text: request.signal?.aborted ? "" : text,
+      logprobs,
+      aborted: Boolean(request.signal?.aborted),
+    };
+  } finally {
+    request.signal?.removeEventListener("abort", onAbort);
+    reader.releaseLock();
+  }
+}
+
 /**
  * Zero-dependency HTTP `CompletionProvider` for local `llama-server`, `Ollama`, `vLLM`,
  * `SGLang`, or any OpenAI `/v1/completions`-compatible backend.
+ *
+ * Supports SSE `stream: true` progressive partial delivery (for both `/v1/completions` and
+ * `llama-server` `/infill`) with incremental logprob confidence scoring and cooperative abort.
  */
 export class OpenAICompatibleProvider implements CompletionProvider {
   readonly id: string;
@@ -74,6 +174,7 @@ export class OpenAICompatibleProvider implements CompletionProvider {
   private readonly apiKey?: string;
   private readonly headers: Record<string, string>;
   private readonly mode: "completions" | "infill";
+  private readonly enableStream: boolean;
   private readonly stop: string[];
   private readonly fetchImpl: typeof fetch;
 
@@ -83,6 +184,7 @@ export class OpenAICompatibleProvider implements CompletionProvider {
     this.apiKey = options.apiKey;
     this.headers = options.headers ?? {};
     this.mode = options.mode ?? "completions";
+    this.enableStream = options.stream ?? true;
     this.stop = options.stop ?? ["\n", "Assistant:", "User:"];
     this.fetchImpl = options.fetch ?? globalThis.fetch.bind(globalThis);
     this.id = `openai:${this.model}`;
@@ -101,6 +203,7 @@ export class OpenAICompatibleProvider implements CompletionProvider {
     }
 
     const t0 = performance.now();
+    const useStream = this.enableStream && Boolean(request.onPartial);
     const headers: Record<string, string> = {
       "content-type": "application/json",
       ...this.headers,
@@ -109,32 +212,63 @@ export class OpenAICompatibleProvider implements CompletionProvider {
       headers.authorization = `Bearer ${this.apiKey}`;
     }
 
-    try {
-      if (this.mode === "infill") {
-        const url = `${this.baseUrl}/infill`;
-        const resp = await this.fetchImpl(url, {
-          method: "POST",
-          headers,
-          signal: request.signal,
-          body: JSON.stringify({
+    const url =
+      this.mode === "infill"
+        ? `${this.baseUrl}/infill`
+        : this.baseUrl.endsWith("/v1")
+          ? `${this.baseUrl}/completions`
+          : `${this.baseUrl}/v1/completions`;
+
+    const payload =
+      this.mode === "infill"
+        ? {
             input_prefix: request.prefix,
             input_suffix: request.suffix ?? "",
             n_predict: request.maxTokens ?? 10,
             temperature: 0,
             stop: this.stop,
             n_probs: 1,
-          }),
-        });
-        if (!resp.ok) {
-          throw new Error(`HTTP ${resp.status} from ${url}`);
-        }
+            stream: useStream,
+          }
+        : {
+            model: this.model,
+            prompt: request.prefix,
+            max_tokens: request.maxTokens ?? 10,
+            temperature: 0,
+            stop: this.stop,
+            logprobs: 1,
+            stream: useStream,
+          };
+
+    try {
+      const resp = await this.fetchImpl(url, {
+        method: "POST",
+        headers,
+        signal: request.signal,
+        body: JSON.stringify(payload),
+      });
+      if (!resp.ok) {
+        throw new Error(`HTTP ${resp.status} from ${url}`);
+      }
+
+      const contentType = resp.headers.get("content-type") ?? "";
+      if (useStream && resp.body && contentType.includes("text/event-stream")) {
+        const streamed = await consumeSseStream(resp.body, this.mode, request);
+        const { p0, geoMeanP } = summarizeLogprobs(streamed.logprobs);
+        return {
+          text: streamed.text,
+          p0,
+          geoMeanP,
+          source: !streamed.aborted && streamed.text ? "model" : "none",
+          latencyMs: Math.round(performance.now() - t0),
+          aborted: streamed.aborted || undefined,
+        };
+      }
+
+      if (this.mode === "infill") {
         const data = (await resp.json()) as LlamaInfillResponse;
         const text = data.content ?? "";
-        const lps = (data.completion_probabilities ?? [])
-          .map((item) => item.logprob ?? item.probs?.[0]?.logprob)
-          .filter((v): v is number => typeof v === "number");
-        const { p0, geoMeanP } = summarizeLogprobs(lps);
-
+        const { p0, geoMeanP } = summarizeLogprobs(extractInfillLogprobs(data));
         return {
           text,
           p0,
@@ -142,27 +276,6 @@ export class OpenAICompatibleProvider implements CompletionProvider {
           source: text ? "model" : "none",
           latencyMs: Math.round(performance.now() - t0),
         };
-      }
-
-      const url = this.baseUrl.endsWith("/v1")
-        ? `${this.baseUrl}/completions`
-        : `${this.baseUrl}/v1/completions`;
-
-      const resp = await this.fetchImpl(url, {
-        method: "POST",
-        headers,
-        signal: request.signal,
-        body: JSON.stringify({
-          model: this.model,
-          prompt: request.prefix,
-          max_tokens: request.maxTokens ?? 10,
-          temperature: 0,
-          stop: this.stop,
-          logprobs: 1,
-        }),
-      });
-      if (!resp.ok) {
-        throw new Error(`HTTP ${resp.status} from ${url}`);
       }
 
       const data = (await resp.json()) as OpenAICompletionResponse;
