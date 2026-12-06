@@ -1,0 +1,56 @@
+{
+  "schemaVersion": 1,
+  "updatedAt": "2026-12-06",
+  "models": [
+    {
+      "id": "quality",
+      "label": "Quality — LFM2-700M (~496 MB)",
+      "modelId": "onnx-community/LFM2-700M-ONNX",
+      "downloadMb": 496,
+      "languages": "EN, DE, multilingual",
+      "supportsFim": false,
+      "recommendedDtype": "q4f16",
+      "verified": true,
+      "notes": "Best EN + DE follow-up prompt & prose quality; ~820 MB RSS, ~428 ms / 8 tok on WebGPU (65% faster with turn cache)."
+    },
+    {
+      "id": "fast",
+      "label": "Fast — LFM2-350M (~255 MB)",
+      "modelId": "onnx-community/LFM2-350M-ONNX",
+      "downloadMb": 255,
+      "languages": "EN, DE, multilingual",
+      "supportsFim": false,
+      "recommendedDtype": "q4f16",
+      "verified": true,
+      "notes": "Half the download size, ~540 MB RSS, ~335 ms / 8 tok on WebGPU."
+    },
+    {
+      "id": "english",
+      "label": "English — SmolLM2-360M-Instruct (~272 MB)",
+      "modelId": "onnx-community/SmolLM2-360M-Instruct-ONNX",
+      "downloadMb": 272,
+      "languages": "EN",
+      "supportsFim": false,
+      "recommendedDtype": "q4f16",
+      "verified": true,
+      "notes": "Strong English prompt & prose completions; not recommended for German."
+    },
+    {
+      "id": "coder-fim",
+      "label": "Coder FIM — Qwen2.5-Coder-0.5B (~478 MB)",
+      "modelId": "onnx-community/Qwen2.5-Coder-0.5B-ONNX",
+      "downloadMb": 478,
+      "languages": "Code, EN, multilingual",
+      "supportsFim": true,
+      "recommendedDtype": "q4f16",
+      "verified": true,
+      "notes": "Native Fill-in-the-Middle tokens for mid-document editing (~2x RAM of LFM2-700M)."
+    }
+  ],
+  "blocklist": [
+    {
+      "modelId": "onnx-community/gemma-3-270m-ONNX",
+      "reason": "model_q4f16.onnx has an invalid input_layernorm/Cast float16/float type mismatch in ONNX Runtime."
+    }
+  ]
+}

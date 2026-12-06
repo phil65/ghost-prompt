@@ -7,12 +7,18 @@ export {
   type DecodeTokenFn,
   type HealPlan,
 } from "./healing.js";
+export { PromptHistory, type HistoryEntry, type HistoryMatch, type PromptHistoryOptions } from "./history.js";
 export {
-  PromptHistory,
-  type HistoryEntry,
-  type HistoryMatch,
-  type PromptHistoryOptions,
-} from "./history.js";
+  DEFAULT_MODELS_CATALOG_URL,
+  discoverHuggingFaceModels,
+  fetchModelCatalog,
+  getBundledModelCatalog,
+  type CatalogModel,
+  type DiscoverModelsOptions,
+  type DiscoveredModel,
+  type FetchModelCatalogOptions,
+  type ModelCatalog,
+} from "./models.js";
 export {
   GhostPromptStore,
   type GhostPromptStoreOptions,

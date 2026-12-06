@@ -29,7 +29,7 @@ Core (`ghost-prompt`), `ghost-prompt/dom`, `ghost-prompt/openai`, and `ghost-pro
 
 | Import | Purpose | Optional Peer |
 | :--- | :--- | :--- |
-| `ghost-prompt` | Core engine (`PromptCompleter`, `GhostPromptStore`, `PromptHistory`, `checkWebGpuSupport`, `computeHealPlan`, `splitPromptContext`, `MODEL_PRESETS`) | None |
+| `ghost-prompt` | Core engine (`PromptCompleter`, `GhostPromptStore`, `PromptHistory`, `checkWebGpuSupport`, `computeHealPlan`, `splitPromptContext`, `fetchModelCatalog`, `discoverHuggingFaceModels`, `MODEL_PRESETS`) | None |
 | `ghost-prompt/webgpu` | `WebGpuWorkerProvider` (Web Worker lifecycle, progress, streaming, `prewarm()`, Cache Storage) | None |
 | `ghost-prompt/webgpu/worker` | Web Worker runtime (`LogitsProcessor` word-boundary healing, exact logprobs, CPU-snapshot turn cache, cooperative cancel) | `@huggingface/transformers >= 4` |
 | `ghost-prompt/openai` | `OpenAICompatibleProvider` (SSE `stream: true` `/v1/completions` and `llama-server` `/infill`) | None |
@@ -196,6 +196,11 @@ All presets point to verified ungated (`gated=False`) Hugging Face `onnx-communi
 | `"fast"` | `onnx-community/LFM2-350M-ONNX` | ~255 MB | EN, DE, multilingual | ~335 ms / 8 tok · 267 MB GPU RSS |
 | `"english"` | `onnx-community/SmolLM2-360M-Instruct-ONNX` | ~272 MB | EN | Strong English prompt/prose |
 | `"coder-fim"` | `onnx-community/Qwen2.5-Coder-0.5B-ONNX` | ~478 MB | Code, EN | Native FIM (`~2×` RAM of LFM2) |
+
+### Dynamic Model Catalog & Live HF Discovery
+
+- **Verified remote catalog:** `fetchModelCatalog()` fetches [`https://phil65.github.io/ghost-prompt/models.json`](https://phil65.github.io/ghost-prompt/models.json) (updated via a weekly smoke-tested GitHub Actions workflow) and falls back cleanly to bundled `MODEL_PRESETS` when offline.
+- **Experimental HF browse:** `discoverHuggingFaceModels({ maxDownloadMb: 750 })` queries the public CORS-enabled Hugging Face API for ungated, text-only, `q4f16`/`q4` ONNX models within your download budget (used by the **Browse HF…** button in the live demo).
 
 ---
 

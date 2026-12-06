@@ -6,7 +6,9 @@ import {
   PromptHistory,
   checkWebGpuSupport,
   computeHealPlan,
+  discoverHuggingFaceModels,
   extractNextWord,
+  fetchModelCatalog,
   formatPromptContext,
   logSoftmaxAt,
   sliceTypeahead,
@@ -545,5 +547,100 @@ describe("WebGpuWorkerProvider & presets", () => {
     } finally {
       Object.defineProperty(globalThis, "navigator", { configurable: true, value: prevNav });
     }
+  });
+});
+
+describe("model catalog & HF discovery", () => {
+  test("fetchModelCatalog loads remote catalog and falls back cleanly on network failure", async () => {
+    const okFetch = (async () =>
+      new Response(
+        JSON.stringify({
+          schemaVersion: 1,
+          updatedAt: "2026-12-06",
+          models: [
+            {
+              id: "quality",
+              label: "Quality",
+              modelId: "onnx-community/LFM2-700M-ONNX",
+              downloadMb: 496,
+              languages: "EN, DE",
+              supportsFim: false,
+              verified: true,
+              notes: "ok",
+            },
+          ],
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      )) as unknown as typeof fetch;
+
+    const remote = await fetchModelCatalog({ fetch: okFetch });
+    expect(remote.updatedAt).toBe("2026-12-06");
+    expect(remote.models).toHaveLength(1);
+
+    const failFetch = (async () => {
+      throw new Error("offline");
+    }) as unknown as typeof fetch;
+    const fallback = await fetchModelCatalog({ fetch: failFetch });
+    expect(fallback.updatedAt).toBe("bundled");
+    expect(fallback.models.length).toBeGreaterThanOrEqual(4);
+  });
+
+  test("discoverHuggingFaceModels filters gated, multimodal, oversized, and blocklisted repos", async () => {
+    const hfPayload = [
+      {
+        id: "onnx-community/LFM2-700M-ONNX",
+        gated: false,
+        downloads: 5000,
+        siblings: [
+          { rfilename: "onnx/model_q4f16.onnx", size: 200_000 },
+          { rfilename: "onnx/model_q4f16.onnx_data", size: 496_000_000 },
+        ],
+      },
+      {
+        id: "onnx-community/gemma-3-270m-ONNX", // default blocklisted
+        gated: false,
+        downloads: 9000,
+        siblings: [{ rfilename: "onnx/model_q4f16.onnx", size: 488_000_000 }],
+      },
+      {
+        id: "onnx-community/Tiny-VL-500M-ONNX", // excluded vision-language
+        gated: false,
+        downloads: 3000,
+        siblings: [{ rfilename: "onnx/model_q4f16.onnx", size: 300_000_000 }],
+      },
+      {
+        id: "onnx-community/Gated-500M-ONNX", // gated
+        gated: "auto",
+        downloads: 2000,
+        siblings: [{ rfilename: "onnx/model_q4f16.onnx", size: 300_000_000 }],
+      },
+      {
+        id: "onnx-community/Huge-3B-ONNX", // > 750 MB
+        gated: false,
+        downloads: 8000,
+        siblings: [{ rfilename: "onnx/model_q4f16.onnx", size: 1_800_000_000 }],
+      },
+      {
+        id: "onnx-community/NewMini-400M-ONNX", // valid experimental candidate
+        gated: false,
+        downloads: 1200,
+        siblings: [
+          { rfilename: "onnx/model_q4f16.onnx", size: 100_000 },
+          { rfilename: "onnx/model_q4f16.onnx_data", size: 310_000_000 },
+        ],
+      },
+    ];
+
+    const mockFetch = (async () =>
+      new Response(JSON.stringify(hfPayload), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      })) as unknown as typeof fetch;
+
+    const found = await discoverHuggingFaceModels({ maxDownloadMb: 750, fetch: mockFetch });
+    expect(found.map((m) => [m.modelId, m.downloadMb, m.verified])).toEqual([
+      ["onnx-community/LFM2-700M-ONNX", 496, true],
+      ["onnx-community/NewMini-400M-ONNX", 310, false],
+    ]);
   });
 });

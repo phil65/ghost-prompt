@@ -1,4 +1,9 @@
-import { GhostPromptStore } from "../src/index.js";
+import {
+  GhostPromptStore,
+  discoverHuggingFaceModels,
+  fetchModelCatalog,
+  type CatalogModel,
+} from "../src/index.js";
 import { attachGhostPrompt } from "../src/dom.js";
 import { WebGpuWorkerProvider } from "../src/webgpu.js";
 import { mountCodeMirror } from "./cm-entry.js";
@@ -27,6 +32,7 @@ const SCENARIOS: Record<string, DemoScenario> = {
 const presetEl = document.getElementById("preset") as HTMLSelectElement;
 const editorModeEl = document.getElementById("editorMode") as HTMLSelectElement;
 const loadBtn = document.getElementById("loadBtn") as HTMLButtonElement;
+const browseHfBtn = document.getElementById("browseHfBtn") as HTMLButtonElement;
 const clearBtn = document.getElementById("clearBtn") as HTMLButtonElement;
 const statusEl = document.getElementById("status") as HTMLSpanElement;
 const scenarioEl = document.getElementById("scenario") as HTMLSelectElement;
@@ -36,10 +42,31 @@ const taHost = document.getElementById("taHost") as HTMLDivElement;
 const promptEl = document.getElementById("prompt") as HTMLTextAreaElement;
 const submitBtn = document.getElementById("submitBtn") as HTMLButtonElement;
 
-function createProvider(preset: string): WebGpuWorkerProvider {
+// Populate curated presets dynamically from ./models.json (falls back to bundled MODEL_PRESETS)
+const catalog = await fetchModelCatalog({ url: "./models.json" });
+const verifiedIds = new Set(catalog.models.map((m) => m.modelId));
+const blocklistIds = new Set((catalog.blocklist ?? []).map((b) => b.modelId));
+
+function populateVerifiedOptions(models: CatalogModel[]) {
+  presetEl.innerHTML = "";
+  const verifiedGroup = document.createElement("optgroup");
+  verifiedGroup.label = `Verified presets (${catalog.updatedAt})`;
+  for (const m of models) {
+    const opt = document.createElement("option");
+    opt.value = m.modelId;
+    opt.textContent = m.label;
+    if (m.id === "quality") opt.selected = true;
+    verifiedGroup.append(opt);
+  }
+  presetEl.append(verifiedGroup);
+}
+populateVerifiedOptions(catalog.models);
+
+function createProvider(modelId: string): WebGpuWorkerProvider {
   return new WebGpuWorkerProvider({
-    model: preset,
-    createWorker: () => new Worker(new URL("./worker.bundle.mjs", import.meta.url), { type: "module" }),
+    model: modelId,
+    createWorker: () =>
+      new Worker(new URL("./worker.bundle.mjs", import.meta.url), { type: "module" }),
   });
 }
 
@@ -118,6 +145,39 @@ presetEl.addEventListener("change", async () => {
   const ok = await store.checkSupport();
   loadBtn.disabled = !ok;
   if (ok) statusEl.textContent = "WebGPU available (click Enable to load)";
+});
+
+browseHfBtn.addEventListener("click", async () => {
+  browseHfBtn.disabled = true;
+  browseHfBtn.textContent = "Searching HF…";
+  try {
+    const discovered = await discoverHuggingFaceModels({
+      maxDownloadMb: 750,
+      limit: 50,
+      verifiedModelIds: verifiedIds,
+      blocklist: blocklistIds,
+    });
+    const experimental = discovered.filter((d) => !d.verified);
+    const existing = presetEl.querySelector('optgroup[data-hf="true"]');
+    if (existing) existing.remove();
+
+    const expGroup = document.createElement("optgroup");
+    expGroup.dataset.hf = "true";
+    expGroup.label = `Experimental from Hugging Face (${experimental.length})`;
+    for (const m of experimental) {
+      const opt = document.createElement("option");
+      opt.value = m.modelId;
+      opt.textContent = `[exp] ${m.label}`;
+      expGroup.append(opt);
+    }
+    presetEl.append(expGroup);
+    browseHfBtn.textContent = `+${experimental.length} HF models`;
+  } catch (err) {
+    browseHfBtn.textContent = "HF search failed";
+    statusEl.textContent = `HF discovery error: ${err instanceof Error ? err.message : String(err)}`;
+  } finally {
+    browseHfBtn.disabled = false;
+  }
 });
 
 loadBtn.addEventListener("click", async () => {

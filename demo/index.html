@@ -97,11 +97,10 @@
   <div class="card">
     <div class="row">
       <select id="preset">
-        <option value="fast">Fast — LFM2-350M (~255 MB)</option>
-        <option value="quality" selected>Quality — LFM2-700M (~496 MB)</option>
-        <option value="english">English — SmolLM2-360M-Instruct (~272 MB)</option>
+        <option value="onnx-community/LFM2-700M-ONNX" selected>Quality — LFM2-700M (~496 MB)</option>
       </select>
       <button id="loadBtn" class="primary">Enable WebGPU Model</button>
+      <button id="browseHfBtn" title="Query live ungated <= 750 MB ONNX models from Hugging Face">Browse HF…</button>
       <button id="clearBtn">Clear Cache</button>
       <span id="status" class="pill">Checking WebGPU…</span>
     </div>

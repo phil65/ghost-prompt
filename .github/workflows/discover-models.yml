@@ -1,0 +1,36 @@
+name: Discover New ONNX Models
+
+on:
+  schedule:
+    # Weekly on Monday at 06:00 UTC
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  discover:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - run: ONNXRUNTIME_NODE_INSTALL_CUDA=skip bun install --frozen-lockfile
+      - run: bun run build
+      - name: Discover and smoke-check new onnx-community models
+        run: node scripts/discover-models.mjs --smoke --max-mb 750 --max-new 2
+      - name: Open PR if models.json changed
+        uses: peter-evans/create-pull-request@v7
+        with:
+          branch: chore/update-models-catalog
+          commit-message: "chore(models): update verified ONNX model catalog"
+          title: "chore(models): add newly verified ONNX models"
+          body: |
+            Automated weekly check against `onnx-community` on Hugging Face.
+            Each added model passed architecture filtering (`<= 750 MB`, ungated) and a
+            subprocess load + generation smoke test in `@huggingface/transformers`.
+          delete-branch: true

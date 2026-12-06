@@ -33,4 +33,5 @@ if (!appBuild.success || !workerBuild.success) {
 }
 
 copyFileSync(join(demoDir, "index.html"), join(outDir, "index.html"));
+copyFileSync(join(root, "models.json"), join(outDir, "models.json"));
 console.log(`Built static demo into ${outDir}`);
