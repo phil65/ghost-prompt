@@ -37,6 +37,19 @@ describe("text utilities", () => {
     expect(truncated.length).toBeLessThan(160);
     expect(truncated).toContain("Assistant: …");
     expect(truncated.endsWith("\n\nUser: fix ")).toBe(true);
+
+    const withHints = formatPromptContext(
+      "open ",
+      [{ role: "assistant", text: "Done." }],
+      1400,
+      ["src/auth.ts", "src/worker.ts"],
+    );
+    expect(withHints).toBe(
+      "Context: src/auth.ts, src/worker.ts\n\nAssistant: Done.\n\nUser: open ",
+    );
+
+    const turn1Hints = formatPromptContext("check ", [], 1400, ["src/cache.ts"]);
+    expect(turn1Hints).toBe("Context: src/cache.ts\n\nUser: check ");
   });
 
   test("trimCompletion stops at newlines, turn markers, sentence endings, and late commas", () => {
@@ -128,13 +141,21 @@ describe("PromptHistory", () => {
     expect(hist.match("Commit And ")).toEqual({
       completion: "push to main",
       fullPrompt: "commit and push to main",
+      count: 2,
     });
     expect(hist.match("co")).toBeNull(); // below minPrefixLength
     expect(hist.match("commit and push to main")).toBeNull(); // nothing left to complete
 
+    // Frequency × recency: repeated habitual prompt beats a one-off more-recent prompt
+    hist.record("commit and push to main"); // count = 3
+    hist.record("commit and tag release");  // count = 1, rank 0 (most recent)
+    const ranked = hist.match("commit and ");
+    expect(ranked?.fullPrompt).toBe("commit and push to main");
+    expect(ranked?.count).toBe(3);
+
     // Ignores multi-line pastes
     hist.record("line1\nline2");
-    expect(hist.list()).toHaveLength(2);
+    expect(hist.list()).toHaveLength(3);
 
     hist.clear();
     expect(hist.list()).toEqual([]);
@@ -237,9 +258,53 @@ describe("GhostPromptStore", () => {
     expect(store.acceptWord()).toBe("st");
     expect(store.getSnapshot().suggestion).toBe(" for this?");
 
-    // Full accept
+    // Full accept (ends with "?" -> should NOT chain another completion)
     expect(store.accept()).toBe(" for this?");
     expect(store.getSnapshot().suggestion).toBe("");
+    await new Promise((r) => setTimeout(r, 30));
+    expect(calls).toBe(1);
+
+    await store.dispose();
+  });
+
+  test("uses adaptive debounce (faster on word boundary) and chains immediately on non-terminal accept", async () => {
+    const seenPrefixes: string[] = [];
+    const provider = createMockProvider(async (req) => {
+      seenPrefixes.push(req.prefix);
+      if (req.prefix.endsWith("add a unit")) {
+        return { text: " test for auth", p0: 0.9, geoMeanP: 0.85, source: "model", latencyMs: 5 };
+      }
+      return { text: "add a unit", p0: 0.9, geoMeanP: 0.85, source: "model", latencyMs: 5 };
+    });
+
+    const store = new GhostPromptStore({
+      provider,
+      history: false,
+      debounceMs: 120,
+      wordBoundaryDebounceMs: 25,
+      turn1Mode: "normal",
+    });
+    await store.loadModel();
+
+    // Mid-word: should NOT have fired at 55 ms
+    store.updateInput("can you");
+    await new Promise((r) => setTimeout(r, 55));
+    expect(seenPrefixes).toHaveLength(0);
+
+    // Trailing space (word boundary): fires quickly (~25 ms)
+    store.updateInput("can you ", { contextHints: ["src/auth.ts"] });
+    await new Promise((r) => setTimeout(r, 55));
+    expect(seenPrefixes).toHaveLength(1);
+    expect(seenPrefixes[0]).toContain("Context: src/auth.ts");
+    expect(store.getSnapshot().suggestion).toBe("add a unit");
+
+    // Accept non-terminal suggestion -> immediately chains next completion with 0 ms debounce
+    expect(store.accept()).toBe("add a unit");
+    // Simulate DOM/React echoing the accepted value right back into updateInput
+    store.updateInput("can you add a unit", { contextHints: ["src/auth.ts"] });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(seenPrefixes).toHaveLength(2);
+    expect(store.getSnapshot().suggestion).toBe(" test for auth");
 
     await store.dispose();
   });

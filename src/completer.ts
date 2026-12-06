@@ -87,7 +87,7 @@ export class PromptCompleter {
 
   async complete(request: CompletionRequest): Promise<CompletionResult> {
     const t0 = performance.now();
-    const { prefix, conversationTail, recentPrompts, signal } = request;
+    const { prefix, conversationTail, contextHints, recentPrompts, signal } = request;
 
     if (signal?.aborted) {
       return { text: "", p0: 0, geoMeanP: 0, source: "none", latencyMs: 0, aborted: true };
@@ -132,7 +132,12 @@ export class PromptCompleter {
     const minGeoMeanP = request.minGeoMeanP ?? tier.minGeoMeanP;
     const stopCommaAfterWords = request.stopCommaAfterWords ?? this.stopCommaAfterWords;
 
-    const framedPrefix = formatPromptContext(prefix, conversationTail, this.maxContextChars);
+    const framedPrefix = formatPromptContext(
+      prefix,
+      conversationTail,
+      this.maxContextChars,
+      contextHints,
+    );
 
     const raw = await this.provider.complete({
       ...request,

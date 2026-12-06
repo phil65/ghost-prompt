@@ -123,13 +123,19 @@
     import { WebGpuWorkerProvider } from "/dist/webgpu.js";
 
     const SCENARIOS = {
-      "en-auth":
-        "I fixed the token refresh race condition in `src/auth.ts` by deduplicating concurrent refresh calls with a shared in-flight promise.",
-      "de-deploy":
-        "Es gibt drei Deployment-Optionen: lokal per llama-server mit Vulkan, im Browser über WebGPU mit transformers.js, oder auf einem GPU-Server mit vLLM.",
-      "en-mem":
-        "WebGPU buffers for past_key_values are not automatically garbage-collected by JavaScript.",
-      none: "",
+      "en-auth": {
+        text: "I fixed the token refresh race condition in `src/auth.ts` by deduplicating concurrent refresh calls with a shared in-flight promise.",
+        hints: ["src/auth.ts", "test/auth.test.ts", "refreshToken()"],
+      },
+      "de-deploy": {
+        text: "Es gibt drei Deployment-Optionen: lokal per llama-server mit Vulkan, im Browser über WebGPU mit transformers.js, oder auf einem GPU-Server mit vLLM.",
+        hints: ["llama-server", "transformers.js", "vLLM"],
+      },
+      "en-mem": {
+        text: "WebGPU buffers for past_key_values are not automatically garbage-collected by JavaScript.",
+        hints: ["src/webgpu-worker.ts", "DynamicCache.dispose()"],
+      },
+      none: { text: "", hints: [] },
     };
 
     const presetEl = document.getElementById("preset");
@@ -150,9 +156,11 @@
     }
 
     function updateScenario() {
-      const text = SCENARIOS[scenarioEl.value];
-      assistantBox.style.display = text ? "block" : "none";
-      assistantBox.textContent = text ? `Assistant: ${text}` : "";
+      const sc = SCENARIOS[scenarioEl.value];
+      assistantBox.style.display = sc.text ? "block" : "none";
+      assistantBox.textContent = sc.text
+        ? `Context: ${sc.hints.join(", ")}\nAssistant: ${sc.text}`
+        : "";
     }
     scenarioEl.addEventListener("change", updateScenario);
     updateScenario();
@@ -160,9 +168,10 @@
     const attached = attachGhostPrompt(promptEl, {
       provider: createProvider(presetEl.value),
       getConversationTail: () => {
-        const text = SCENARIOS[scenarioEl.value];
-        return text ? [{ role: "assistant", text }] : [];
+        const sc = SCENARIOS[scenarioEl.value];
+        return sc.text ? [{ role: "assistant", text: sc.text }] : [];
       },
+      getContextHints: () => SCENARIOS[scenarioEl.value].hints,
       onStateChange: (snap) => {
         if (snap.providerState === "loading") {
           const pct = snap.loadProgress?.progress ? `${Math.round(snap.loadProgress.progress)}%` : "…";

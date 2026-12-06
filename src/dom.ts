@@ -6,6 +6,8 @@ export interface AttachGhostPromptOptions extends GhostPromptStoreOptions {
   store?: GhostPromptStore;
   /** Dynamic callback returning recent conversation turns for Turn 2+ context. */
   getConversationTail?: () => ConversationTurn[] | undefined;
+  /** Dynamic callback returning workspace/entity hints (e.g. active filenames or symbols). */
+  getContextHints?: () => string[] | undefined;
   /** CSS color for the inline ghost suggestion (default `"rgba(128, 128, 128, 0.55)"`). */
   ghostColor?: string;
   /** Optional listener invoked whenever snapshot state changes. */
@@ -138,14 +140,18 @@ export function attachGhostPrompt(
     backdrop.scrollLeft = textarea.scrollLeft;
   };
 
+  let isComposing = false;
+
   const isCursorAtEnd = () =>
     textarea.selectionStart === textarea.value.length &&
     textarea.selectionEnd === textarea.value.length;
 
   const notifyInput = () => {
+    if (isComposing) return;
     store.updateInput(textarea.value, {
       cursorAtEnd: isCursorAtEnd(),
       conversationTail: options.getConversationTail?.(),
+      contextHints: options.getContextHints?.(),
     });
   };
 
@@ -158,11 +164,27 @@ export function attachGhostPrompt(
   };
 
   const onInput = () => {
+    if (isComposing) {
+      renderOverlay();
+      return;
+    }
+    renderOverlay();
+    notifyInput();
+  };
+
+  const onCompositionStart = () => {
+    isComposing = true;
+    store.dismiss();
+  };
+
+  const onCompositionEnd = () => {
+    isComposing = false;
     renderOverlay();
     notifyInput();
   };
 
   const onKeyDown = (event: KeyboardEvent) => {
+    if (isComposing || event.isComposing) return;
     const snap = store.getSnapshot();
     if (!snap.suggestion) return;
 
@@ -189,8 +211,12 @@ export function attachGhostPrompt(
     backdrop.scrollLeft = textarea.scrollLeft;
   };
 
-  const onSelectionOrBlur = () => {
+  const onSelection = () => {
     if (!isCursorAtEnd()) store.dismiss();
+  };
+
+  const onBlur = () => {
+    store.dismiss();
   };
 
   syncStyles();
@@ -200,10 +226,12 @@ export function attachGhostPrompt(
   });
 
   textarea.addEventListener("input", onInput);
+  textarea.addEventListener("compositionstart", onCompositionStart);
+  textarea.addEventListener("compositionend", onCompositionEnd);
   textarea.addEventListener("keydown", onKeyDown);
   textarea.addEventListener("scroll", onScroll);
-  textarea.addEventListener("click", onSelectionOrBlur);
-  textarea.addEventListener("blur", () => store.dismiss());
+  textarea.addEventListener("click", onSelection);
+  textarea.addEventListener("blur", onBlur);
 
   let resizeObserver: ResizeObserver | null = null;
   if (typeof ResizeObserver !== "undefined") {
@@ -222,9 +250,12 @@ export function attachGhostPrompt(
       unsubscribe();
       resizeObserver?.disconnect();
       textarea.removeEventListener("input", onInput);
+      textarea.removeEventListener("compositionstart", onCompositionStart);
+      textarea.removeEventListener("compositionend", onCompositionEnd);
       textarea.removeEventListener("keydown", onKeyDown);
       textarea.removeEventListener("scroll", onScroll);
-      textarea.removeEventListener("click", onSelectionOrBlur);
+      textarea.removeEventListener("click", onSelection);
+      textarea.removeEventListener("blur", onBlur);
 
       textarea.style.background = prevBg;
       textarea.style.position = prevPos;

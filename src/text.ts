@@ -1,8 +1,8 @@
 import type { ConversationTurn } from "./types.js";
 
 /**
- * Formats conversation context + current user draft into plain `Assistant: ...\n\nUser: <draft>`
- * framing without chat-template special tokens.
+ * Formats optional workspace hints + conversation context + current user draft into plain
+ * `Context: ...\n\nAssistant: ...\n\nUser: <draft>` framing without chat-template special tokens.
  *
  * Empirically, omitting `<|im_start|>`/`<|im_end|>` keeps SFT models (such as LFM2 and
  * SmolLM2-Instruct) in pure text-continuation mode while leveraging their familiarity with
@@ -12,39 +12,50 @@ export function formatPromptContext(
   prefix: string,
   conversationTail?: ConversationTurn[],
   maxContextChars = 1400,
+  contextHints?: readonly string[],
 ): string {
-  if (!conversationTail || conversationTail.length === 0) {
-    return prefix;
-  }
+  const cleanHints = (contextHints ?? [])
+    .map((h) => h.trim())
+    .filter((h) => h.length > 0)
+    .slice(0, 12);
 
-  // Keep the most recent turns that fit within maxContextChars
+  const hintHeader = cleanHints.length > 0 ? `Context: ${cleanHints.join(", ").slice(0, 240)}` : "";
+  const turnBudget = Math.max(120, maxContextChars - (hintHeader ? hintHeader.length + 2 : 0));
+
+  // Keep the most recent turns that fit within turnBudget
   const formattedTurns: string[] = [];
   let usedChars = 0;
 
-  for (let i = conversationTail.length - 1; i >= 0; i--) {
-    const turn = conversationTail[i];
-    const text = turn.text.trim();
-    if (!text) continue;
+  if (conversationTail && conversationTail.length > 0) {
+    for (let i = conversationTail.length - 1; i >= 0; i--) {
+      const turn = conversationTail[i];
+      const text = turn.text.trim();
+      if (!text) continue;
 
-    const label = turn.role === "assistant" ? "Assistant" : "User";
-    const remaining = maxContextChars - usedChars;
-    if (remaining <= 40) break;
+      const label = turn.role === "assistant" ? "Assistant" : "User";
+      const remaining = turnBudget - usedChars;
+      if (remaining <= 40) break;
 
-    let body = text;
-    if (body.length > remaining) {
-      // Keep the tail of the turn (most relevant to the follow-up prompt)
-      body = `…${body.slice(-(remaining - 1)).trimStart()}`;
+      let body = text;
+      if (body.length > remaining) {
+        // Keep the tail of the turn (most relevant to the follow-up prompt)
+        body = `…${body.slice(-(remaining - 1)).trimStart()}`;
+      }
+      const block = `${label}: ${body}`;
+      formattedTurns.unshift(block);
+      usedChars += block.length + 2;
     }
-    const block = `${label}: ${body}`;
-    formattedTurns.unshift(block);
-    usedChars += block.length + 2;
   }
 
-  if (formattedTurns.length === 0) {
+  const sections: string[] = [];
+  if (hintHeader) sections.push(hintHeader);
+  if (formattedTurns.length > 0) sections.push(...formattedTurns);
+
+  if (sections.length === 0) {
     return prefix;
   }
 
-  return `${formattedTurns.join("\n\n")}\n\nUser: ${prefix}`;
+  return `${sections.join("\n\n")}\n\nUser: ${prefix}`;
 }
 
 export interface TrimCompletionOptions {

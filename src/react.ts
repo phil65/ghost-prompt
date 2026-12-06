@@ -19,6 +19,8 @@ export interface UseGhostPromptOptions extends GhostPromptStoreOptions {
   onChange: (nextValue: string) => void;
   /** Recent conversation turns for Turn 2+ prompt completion. */
   conversationTail?: ConversationTurn[];
+  /** Optional workspace/entity hints (e.g. active filenames, symbols, slash commands). */
+  contextHints?: string[];
   /** Changing this key disposes the old store and creates a fresh one. */
   resetKey?: string | number;
   /** Whether the caret is currently at the end of `value` (default `true`). */
@@ -28,6 +30,10 @@ export interface UseGhostPromptOptions extends GhostPromptStoreOptions {
 export interface UseGhostPromptResult extends GhostPromptSnapshot {
   /** Attach directly to your `<textarea onKeyDown={...} />`. */
   onKeyDown: (event: KeyboardEvent<HTMLTextAreaElement | HTMLInputElement>) => void;
+  /** Attach to `<textarea onCompositionStart={...} />` to guard IME input. */
+  onCompositionStart: () => void;
+  /** Attach to `<textarea onCompositionEnd={...} />` to resume after IME composition. */
+  onCompositionEnd: () => void;
   /** Accept full active ghost suggestion. */
   accept: () => string;
   /** Accept next word of active ghost suggestion. */
@@ -73,6 +79,8 @@ export function useGhostPrompt(options: UseGhostPromptOptions): UseGhostPromptRe
         turn1Thresholds: options.turn1Thresholds,
         stopCommaAfterWords: options.stopCommaAfterWords,
         debounceMs: options.debounceMs,
+        wordBoundaryDebounceMs: options.wordBoundaryDebounceMs,
+        chainOnAccept: options.chainOnAccept,
         enabled: options.enabled,
         autoLoadModel: options.autoLoadModel,
       }),
@@ -81,6 +89,7 @@ export function useGhostPrompt(options: UseGhostPromptOptions): UseGhostPromptRe
 
   const store = storeRef.current.store;
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
+  const composingRef = useRef(false);
 
   // Sync enabled flag
   useEffect(() => {
@@ -103,18 +112,40 @@ export function useGhostPrompt(options: UseGhostPromptOptions): UseGhostPromptRe
     };
   }, [store]);
 
-  // Feed value & conversation context updates into store
-  useEffect(() => {
-    store.updateInput(options.value, {
-      cursorAtEnd: options.cursorAtEnd ?? true,
-      conversationTail: options.conversationTail,
-    });
-  }, [store, options.value, options.cursorAtEnd, options.conversationTail]);
-
   const valueRef = useRef(options.value);
   valueRef.current = options.value;
   const onChangeRef = useRef(options.onChange);
   onChangeRef.current = options.onChange;
+  const tailRef = useRef(options.conversationTail);
+  tailRef.current = options.conversationTail;
+  const hintsRef = useRef(options.contextHints);
+  hintsRef.current = options.contextHints;
+  const cursorAtEndRef = useRef(options.cursorAtEnd ?? true);
+  cursorAtEndRef.current = options.cursorAtEnd ?? true;
+
+  // Feed value & conversation context updates into store (skipped during IME composition)
+  useEffect(() => {
+    if (composingRef.current) return;
+    store.updateInput(options.value, {
+      cursorAtEnd: options.cursorAtEnd ?? true,
+      conversationTail: options.conversationTail,
+      contextHints: options.contextHints,
+    });
+  }, [store, options.value, options.cursorAtEnd, options.conversationTail, options.contextHints]);
+
+  const onCompositionStart = useCallback(() => {
+    composingRef.current = true;
+    store.dismiss();
+  }, [store]);
+
+  const onCompositionEnd = useCallback(() => {
+    composingRef.current = false;
+    store.updateInput(valueRef.current, {
+      cursorAtEnd: cursorAtEndRef.current,
+      conversationTail: tailRef.current,
+      contextHints: hintsRef.current,
+    });
+  }, [store]);
 
   const accept = useCallback(() => {
     const accepted = store.accept();
@@ -137,6 +168,7 @@ export function useGhostPrompt(options: UseGhostPromptOptions): UseGhostPromptRe
 
   const onKeyDown = useCallback(
     (event: KeyboardEvent<HTMLTextAreaElement | HTMLInputElement>) => {
+      if (composingRef.current || event.nativeEvent?.isComposing) return;
       if (!store.getSnapshot().suggestion) return;
       if (event.key === "Tab" && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
         event.preventDefault();
@@ -155,6 +187,8 @@ export function useGhostPrompt(options: UseGhostPromptOptions): UseGhostPromptRe
   return {
     ...snapshot,
     onKeyDown,
+    onCompositionStart,
+    onCompositionEnd,
     accept,
     acceptWord,
     dismiss,

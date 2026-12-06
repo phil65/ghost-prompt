@@ -38,6 +38,8 @@ export interface CompletionRequest {
   suffix?: string;
   /** Recent conversation turns for Turn 2+ context-aware prompt completion. */
   conversationTail?: ConversationTurn[];
+  /** Optional workspace/entity hints (e.g. active filenames, symbols, slash commands). */
+  contextHints?: string[];
   /** Optional explicit recent user prompts (if not using built-in PromptHistory). */
   recentPrompts?: string[];
   /** Maximum new tokens to generate. */

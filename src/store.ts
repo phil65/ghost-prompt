@@ -8,24 +8,37 @@ import type {
 } from "./types.js";
 
 export interface GhostPromptStoreOptions extends CompleterOptions {
-  /** Debounce delay in milliseconds after typing pauses (default `150`). */
+  /** Debounce delay in ms while typing mid-word (default `180`). */
   debounceMs?: number;
+  /** Faster debounce delay in ms right after whitespace/word boundary (default `min(70, debounceMs)`). */
+  wordBoundaryDebounceMs?: number;
+  /** Immediately pre-fetch the next completion after accepting via `accept()` / `acceptWord()` (default `true`). */
+  chainOnAccept?: boolean;
   /** Whether autocomplete is initially enabled (default `true`). */
   enabled?: boolean;
   /** Automatically call `provider.load()` on first input when supported (default `false`; opt-in recommended). */
   autoLoadModel?: boolean;
 }
 
+export interface UpdateInputOptions {
+  cursorAtEnd?: boolean;
+  conversationTail?: ConversationTurn[];
+  contextHints?: string[];
+}
+
 /**
  * Framework-agnostic reactive store for ghost-text prompt autocompletion.
  *
  * Implements `subscribe` / `getSnapshot` (directly compatible with React's
- * `useSyncExternalStore`) and handles debouncing, cooperative abort, zero-flicker
- * prefix typeahead, full/word-by-word acceptance, and provider lifecycle.
+ * `useSyncExternalStore`) and handles adaptive debouncing, cooperative abort,
+ * zero-flicker prefix typeahead, instant post-accept chaining, full/word-by-word
+ * acceptance, and provider lifecycle.
  */
 export class GhostPromptStore {
   readonly completer: PromptCompleter;
   private readonly debounceMs: number;
+  private readonly wordBoundaryDebounceMs: number;
+  private readonly chainOnAccept: boolean;
   private readonly autoLoadModel: boolean;
   private enabled: boolean;
   private listeners = new Set<() => void>();
@@ -33,6 +46,9 @@ export class GhostPromptStore {
   private activeAbort: AbortController | null = null;
   private requestSeq = 0;
   private lastValue = "";
+  private lastConversationTail?: ConversationTurn[];
+  private lastContextHints?: string[];
+  private echoValue: string | null = null;
   private disposed = false;
 
   private snapshot: GhostPromptSnapshot = {
@@ -48,7 +64,10 @@ export class GhostPromptStore {
 
   constructor(options: GhostPromptStoreOptions = {}) {
     this.completer = new PromptCompleter(options);
-    this.debounceMs = options.debounceMs ?? 150;
+    this.debounceMs = options.debounceMs ?? 180;
+    this.wordBoundaryDebounceMs =
+      options.wordBoundaryDebounceMs ?? Math.min(70, this.debounceMs);
+    this.chainOnAccept = options.chainOnAccept ?? true;
     this.enabled = options.enabled ?? true;
     this.autoLoadModel = options.autoLoadModel ?? false;
   }
@@ -135,15 +154,22 @@ export class GhostPromptStore {
   /**
    * Call on every input change.
    *
-   * - If the cursor is not at the end of the text, clears ghost text unless a FIM suffix is used.
+   * - If the cursor is not at the end of the text, clears ghost text.
    * - If the user typed characters matching the active ghost text, trims it in 0 ms (no flicker).
-   * - Otherwise debounces and requests a fresh completion.
+   * - Otherwise uses adaptive debouncing (`wordBoundaryDebounceMs` after space, `debounceMs` mid-word).
    */
-  updateInput(
-    value: string,
-    options: { cursorAtEnd?: boolean; conversationTail?: ConversationTurn[] } = {},
-  ): void {
+  updateInput(value: string, options: UpdateInputOptions = {}): void {
     if (this.disposed || !this.enabled) return;
+
+    this.lastConversationTail = options.conversationTail;
+    this.lastContextHints = options.contextHints;
+
+    // Ignore redundant echo from DOM synthetic `input` or React `useEffect` right after accept()/acceptWord()
+    if (this.echoValue !== null && value === this.echoValue) {
+      this.echoValue = null;
+      return;
+    }
+    this.echoValue = null;
 
     const prevValue = this.lastValue;
     this.lastValue = value;
@@ -194,38 +220,55 @@ export class GhostPromptStore {
       return;
     }
 
+    const delay = /\s$/.test(value) ? this.wordBoundaryDebounceMs : this.debounceMs;
     const seq = ++this.requestSeq;
     this.debounceTimer = setTimeout(() => {
       this.debounceTimer = null;
-      void this.runModelCompletion(seq, value, options.conversationTail);
-    }, this.debounceMs);
+      void this.runModelCompletion(
+        seq,
+        value,
+        options.conversationTail,
+        options.contextHints,
+      );
+    }, delay);
   }
 
-  /** Accepts the full active suggestion and returns the accepted text. */
+  /** Accepts the full active suggestion, returns it, and optionally chains the next prediction immediately. */
   accept(): string {
     const accepted = this.snapshot.suggestion;
     if (!accepted) return "";
     this.cancelPending();
     this.lastValue += accepted;
+    this.echoValue = this.lastValue;
     this.update({ suggestion: "", source: "none", isGenerating: false });
+
+    if (this.chainOnAccept && this.enabled && !this.disposed) {
+      this.triggerImmediateChain();
+    }
     return accepted;
   }
 
-  /** Accepts only the next word of the active suggestion (`Alt+Right` / `Ctrl+Right`). */
+  /** Accepts only the next word (`Alt+Right` / `Ctrl+Right`), chaining when the last word is consumed. */
   acceptWord(): string {
     if (!this.snapshot.suggestion) return "";
     const { accepted, remaining } = extractNextWord(this.snapshot.suggestion);
     if (!accepted) return "";
     this.lastValue += accepted;
+    this.echoValue = this.lastValue;
     this.update({
       suggestion: remaining,
       source: remaining ? this.snapshot.source : "none",
     });
+
+    if (!remaining && this.chainOnAccept && this.enabled && !this.disposed) {
+      this.triggerImmediateChain();
+    }
     return accepted;
   }
 
   /** Dismisses the active suggestion and cancels any in-flight generation. */
   dismiss(): void {
+    this.echoValue = null;
     this.cancelPending();
     if (this.snapshot.suggestion || this.snapshot.isGenerating) {
       this.update({ suggestion: "", source: "none", isGenerating: false });
@@ -246,15 +289,28 @@ export class GhostPromptStore {
   async dispose(): Promise<void> {
     if (this.disposed) return;
     this.disposed = true;
+    this.echoValue = null;
     this.cancelPending();
     this.listeners.clear();
     await this.completer.dispose();
+  }
+
+  private triggerImmediateChain(): void {
+    const value = this.lastValue;
+    if (!value.trim()) return;
+    // Do not chain right after terminal sentence punctuation
+    if (/[.?!]\s*$/.test(value)) return;
+    if (!this.completer.getProvider() || this.snapshot.providerState !== "ready") return;
+
+    const seq = ++this.requestSeq;
+    void this.runModelCompletion(seq, value, this.lastConversationTail, this.lastContextHints);
   }
 
   private async runModelCompletion(
     seq: number,
     value: string,
     conversationTail?: ConversationTurn[],
+    contextHints?: string[],
   ): Promise<void> {
     if (this.disposed || seq !== this.requestSeq) return;
 
@@ -266,6 +322,7 @@ export class GhostPromptStore {
       const result = await this.completer.complete({
         prefix: value,
         conversationTail,
+        contextHints,
         signal: controller.signal,
         onPartial: (partial) => {
           if (this.disposed || seq !== this.requestSeq || controller.signal.aborted) return;

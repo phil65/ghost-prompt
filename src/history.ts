@@ -9,15 +9,23 @@ export interface PromptHistoryOptions {
   maxPromptLength?: number;
 }
 
+export interface HistoryEntry {
+  text: string;
+  count: number;
+  lastUsed: number;
+}
+
 export interface HistoryMatch {
   /** Remaining completion text to append after `prefix`. */
   completion: string;
   /** Full matched historical prompt. */
   fullPrompt: string;
+  /** Usage count of the matched prompt. */
+  count: number;
 }
 
 /**
- * Lightweight recency-ordered ring buffer of past user prompts.
+ * Lightweight frequency-and-recency ranked ring buffer of past user prompts.
  *
  * Provides instant (`0 ms`, zero download) Turn-1 and repeated-command completion
  * (e.g., `"commit and push"`, `"run pytest and check CI"`) and acts as the default
@@ -28,7 +36,7 @@ export class PromptHistory {
   private readonly storageKey: string | null;
   private readonly minPrefixLength: number;
   private readonly maxPromptLength: number;
-  private items: string[] = [];
+  private items: HistoryEntry[] = [];
 
   constructor(options: PromptHistoryOptions = {}) {
     this.maxItems = options.maxItems ?? 100;
@@ -38,7 +46,7 @@ export class PromptHistory {
     this.hydrate();
   }
 
-  /** Record a submitted prompt (deduplicated and moved to most-recent). */
+  /** Record a submitted prompt (increments usage count and moves to most-recent). */
   record(prompt: string): void {
     const cleaned = prompt.trim();
     if (cleaned.length < this.minPrefixLength + 2) return;
@@ -47,7 +55,14 @@ export class PromptHistory {
     if (cleaned.includes("\n")) return;
 
     const lower = cleaned.toLowerCase();
-    this.items = [cleaned, ...this.items.filter((item) => item.toLowerCase() !== lower)].slice(
+    const existing = this.items.find((item) => item.text.toLowerCase() === lower);
+    const updated: HistoryEntry = {
+      text: cleaned,
+      count: (existing?.count ?? 0) + 1,
+      lastUsed: Date.now(),
+    };
+
+    this.items = [updated, ...this.items.filter((item) => item.text.toLowerCase() !== lower)].slice(
       0,
       this.maxItems,
     );
@@ -55,8 +70,8 @@ export class PromptHistory {
   }
 
   /**
-   * Returns the most recent historical prompt starting with `prefix` (case-insensitive),
-   * or `null` if no match meets `minPrefixLength` or adds new characters.
+   * Returns the highest-scoring historical prompt starting with `prefix` (case-insensitive),
+   * ranked by `frequency × recency`, or `null` if no match meets `minPrefixLength`.
    */
   match(prefix: string, extraPrompts?: readonly string[]): HistoryMatch | null {
     if (prefix.length < this.minPrefixLength) return null;
@@ -64,24 +79,48 @@ export class PromptHistory {
     if (trimmedStart.length < this.minPrefixLength) return null;
 
     const needle = trimmedStart.toLowerCase();
-    const pool = extraPrompts?.length ? [...extraPrompts, ...this.items] : this.items;
+    const pool: HistoryEntry[] = extraPrompts?.length
+      ? [
+          ...extraPrompts.map((text) => ({ text, count: 1, lastUsed: Date.now() })),
+          ...this.items,
+        ]
+      : this.items;
 
-    for (const candidate of pool) {
-      const candClean = candidate.trim();
+    let best: HistoryMatch | null = null;
+    let bestScore = -Infinity;
+
+    for (let rank = 0; rank < pool.length; rank++) {
+      const entry = pool[rank];
+      const candClean = entry.text.trim();
       if (candClean.length <= trimmedStart.length) continue;
-      if (candClean.toLowerCase().startsWith(needle)) {
-        return {
+      if (!candClean.toLowerCase().startsWith(needle)) continue;
+
+      // Frequency boosts repeated habits while recency rank breaks ties and decays stale items
+      const freqWeight = 1 + Math.log1p(entry.count);
+      const recencyWeight = 1 / (1 + rank * 0.15);
+      const score = freqWeight * recencyWeight;
+
+      if (score > bestScore) {
+        bestScore = score;
+        best = {
           completion: candClean.slice(trimmedStart.length),
           fullPrompt: candClean,
+          count: entry.count,
         };
       }
     }
-    return null;
+
+    return best;
   }
 
-  /** Returns a shallow copy of stored prompts (most recent first). */
+  /** Returns stored prompt strings (most recent first). */
   list(): string[] {
-    return [...this.items];
+    return this.items.map((item) => item.text);
+  }
+
+  /** Returns stored prompt entries with usage counts and timestamps (most recent first). */
+  entries(): HistoryEntry[] {
+    return this.items.map((item) => ({ ...item }));
   }
 
   /** Clears all stored prompts from memory and `localStorage`. */
@@ -96,11 +135,28 @@ export class PromptHistory {
       const raw = localStorage.getItem(this.storageKey);
       if (!raw) return;
       const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) {
-        this.items = parsed
-          .filter((x): x is string => typeof x === "string" && x.length > 0)
-          .slice(0, this.maxItems);
+      if (!Array.isArray(parsed)) return;
+
+      const hydrated: HistoryEntry[] = [];
+      for (const item of parsed) {
+        if (typeof item === "string" && item.length > 0) {
+          // Backwards-compatible migration from v0.1.0 string[] format
+          hydrated.push({ text: item, count: 1, lastUsed: 0 });
+        } else if (
+          item &&
+          typeof item === "object" &&
+          typeof item.text === "string" &&
+          item.text.length > 0
+        ) {
+          hydrated.push({
+            text: item.text,
+            count: typeof item.count === "number" && item.count > 0 ? item.count : 1,
+            lastUsed: typeof item.lastUsed === "number" ? item.lastUsed : 0,
+          });
+        }
+        if (hydrated.length >= this.maxItems) break;
       }
+      this.items = hydrated;
     } catch {
       // Ignore storage access or parse errors (e.g. private browsing)
     }

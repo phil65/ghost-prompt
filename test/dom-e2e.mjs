@@ -1,0 +1,191 @@
+import assert from "node:assert/strict";
+import { existsSync, readFileSync } from "node:fs";
+import http from "node:http";
+import { dirname, extname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { chromium } from "playwright-core";
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const rootDir = resolve(__dirname, "..");
+const distDir = join(rootDir, "dist");
+
+function findChrome() {
+  const candidates = [
+    process.env.CHROME_PATH,
+    "/usr/bin/google-chrome",
+    "/usr/bin/chromium",
+    "/usr/bin/chromium-browser",
+  ].filter(Boolean);
+  for (const c of candidates) {
+    if (existsSync(c)) return c;
+  }
+  return null;
+}
+
+const TEST_HTML = `<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <style>
+    textarea { width: 420px; height: 90px; font: 14px/1.5 monospace; padding: 8px; }
+  </style>
+</head>
+<body>
+  <div id="host"><textarea id="box"></textarea></div>
+  <script type="module">
+    import { attachGhostPrompt } from "/dist/dom.js";
+
+    const calls = [];
+    const mockProvider = {
+      id: "mock-e2e",
+      async isSupported() { return { supported: true }; },
+      async load() {},
+      async complete(req) {
+        calls.push(req.prefix);
+        if (req.prefix.endsWith("add a unit")) {
+          return { text: " test for auth?", p0: 0.92, geoMeanP: 0.88, source: "model", latencyMs: 4 };
+        }
+        if (req.prefix.endsWith("can you ")) {
+          return { text: "add a unit", p0: 0.9, geoMeanP: 0.85, source: "model", latencyMs: 4 };
+        }
+        if (req.prefix.endsWith("über ")) {
+          return { text: "WebGPU laufen?", p0: 0.85, geoMeanP: 0.8, source: "model", latencyMs: 4 };
+        }
+        return { text: "", p0: 0.1, geoMeanP: 0.1, source: "none", latencyMs: 2 };
+      },
+      async dispose() {},
+    };
+
+    const textarea = document.getElementById("box");
+    const attached = attachGhostPrompt(textarea, {
+      provider: mockProvider,
+      history: { storageKey: null },
+      debounceMs: 60,
+      wordBoundaryDebounceMs: 20,
+      turn1Mode: "normal",
+      getConversationTail: () => [{ role: "assistant", text: "Fixed src/auth.ts." }],
+      getContextHints: () => ["src/auth.ts", "test/auth.test.ts"],
+    });
+
+    await attached.loadModel();
+    window.__E2E__ = { attached, calls, textarea };
+  </script>
+</body>
+</html>`;
+
+const MIME = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "application/javascript; charset=utf-8",
+};
+
+const server = http.createServer((req, res) => {
+  const urlPath = (req.url || "/").split("?")[0];
+  if (urlPath === "/") {
+    res.writeHead(200, { "content-type": MIME[".html"] });
+    res.end(TEST_HTML);
+    return;
+  }
+  if (urlPath.startsWith("/dist/")) {
+    const file = join(distDir, urlPath.slice("/dist/".length));
+    if (existsSync(file)) {
+      res.writeHead(200, { "content-type": MIME[extname(file)] || "application/octet-stream" });
+      res.end(readFileSync(file));
+      return;
+    }
+  }
+  res.writeHead(404);
+  res.end("Not found");
+});
+
+const chromePath = findChrome();
+if (!chromePath) {
+  console.log("Skipping DOM E2E test: no local Chrome/Chromium binary found.");
+  process.exit(0);
+}
+
+await new Promise((r) => server.listen(0, "127.0.0.1", r));
+const port = server.address().port;
+
+const browser = await chromium.launch({ executablePath: chromePath, headless: true });
+try {
+  const page = await browser.newPage();
+  page.on("pageerror", (err) => {
+    throw err;
+  });
+
+  await page.goto(`http://localhost:${port}/`);
+  await page.waitForFunction(() => Boolean(window.__E2E__));
+
+  const box = page.locator("#box");
+  const ghost = page.locator("[data-ghost-prompt-text]");
+
+  // 1. Typing triggers overlay ghost text with contextHints
+  await box.click();
+  await box.type("can you ");
+  await page.waitForFunction(
+    () => document.querySelector("[data-ghost-prompt-text]")?.textContent === "add a unit",
+  );
+  const callsAfter1 = await page.evaluate(() => window.__E2E__.calls.slice());
+  assert.equal(callsAfter1.length, 1);
+  assert.ok(callsAfter1[0].includes("Context: src/auth.ts, test/auth.test.ts"));
+
+  // 2. Zero-flicker typeahead trims ghost text without calling provider again
+  await box.type("ad");
+  assert.equal(await ghost.textContent(), "d a unit");
+  assert.equal(await page.evaluate(() => window.__E2E__.calls.length), 1);
+
+  // 3. Alt+ArrowRight accepts one word ("d") and leaves " a unit"
+  await page.keyboard.press("Alt+ArrowRight");
+  assert.equal(await box.inputValue(), "can you add");
+  assert.equal(await ghost.textContent(), " a unit");
+
+  // 4. Tab accepts remaining phrase (" a unit") AND immediately chains next completion
+  await page.keyboard.press("Tab");
+  assert.equal(await box.inputValue(), "can you add a unit");
+  await page.waitForFunction(
+    () => document.querySelector("[data-ghost-prompt-text]")?.textContent === " test for auth?",
+  );
+
+  // 5. Escape dismisses ghost text cleanly
+  await page.keyboard.press("Escape");
+  assert.equal(await ghost.textContent(), "");
+
+  // 6. IME composition guard: dismisses and ignores input/Tab until compositionend
+  await box.fill("");
+  await page.evaluate(() => {
+    const el = document.getElementById("box");
+    el.dispatchEvent(new CompositionEvent("compositionstart", { data: "" }));
+    el.value = "über ";
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await page.waitForTimeout(50);
+  assert.equal(await ghost.textContent(), "");
+  await page.evaluate(() => {
+    const el = document.getElementById("box");
+    el.dispatchEvent(new CompositionEvent("compositionend", { data: "über " }));
+  });
+  await page.waitForFunction(
+    () => document.querySelector("[data-ghost-prompt-text]")?.textContent === "WebGPU laufen?",
+  );
+
+  // 7. History frequency × recency ranking returns habitual prompt in 0 ms
+  await page.evaluate(() => {
+    const { attached } = window.__E2E__;
+    attached.recordPrompt("commit and push to main");
+    attached.recordPrompt("commit and push to main");
+    attached.recordPrompt("commit and tag");
+  });
+  await box.fill("");
+  await box.type("commit and ");
+  assert.equal(await ghost.textContent(), "push to main");
+
+  // 8. destroy() unwraps overlay DOM cleanly
+  await page.evaluate(() => window.__E2E__.attached.destroy());
+  assert.equal(await page.locator("[data-ghost-prompt-wrapper]").count(), 0);
+  assert.equal(await page.locator("#box").count(), 1);
+
+  console.log("Playwright DOM E2E (8 scenarios): OK");
+} finally {
+  await browser.close();
+  server.close();
+}

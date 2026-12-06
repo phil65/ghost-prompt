@@ -7,8 +7,17 @@ export {
   type DecodeTokenFn,
   type HealPlan,
 } from "./healing.js";
-export { PromptHistory, type HistoryMatch, type PromptHistoryOptions } from "./history.js";
-export { GhostPromptStore, type GhostPromptStoreOptions } from "./store.js";
+export {
+  PromptHistory,
+  type HistoryEntry,
+  type HistoryMatch,
+  type PromptHistoryOptions,
+} from "./history.js";
+export {
+  GhostPromptStore,
+  type GhostPromptStoreOptions,
+  type UpdateInputOptions,
+} from "./store.js";
 export {
   extractNextWord,
   formatPromptContext,
