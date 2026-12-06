@@ -42,13 +42,25 @@
     "./dom": {
       "types": "./dist/dom.d.ts",
       "import": "./dist/dom.js"
+    },
+    "./codemirror": {
+      "types": "./dist/codemirror.d.ts",
+      "import": "./dist/codemirror.js"
     }
   },
   "peerDependencies": {
+    "@codemirror/state": ">=6.0.0",
+    "@codemirror/view": ">=6.0.0",
     "@huggingface/transformers": ">=4.0.0",
     "react": ">=18"
   },
   "peerDependenciesMeta": {
+    "@codemirror/state": {
+      "optional": true
+    },
+    "@codemirror/view": {
+      "optional": true
+    },
     "@huggingface/transformers": {
       "optional": true
     },
@@ -67,11 +79,13 @@
     "test": "bun test",
     "test:node": "node --test test/node-smoke.mjs",
     "test:pack": "node test/pack-smoke.mjs",
-    "test:e2e": "node test/dom-e2e.mjs",
+    "test:e2e": "node test/dom-e2e.mjs && node test/codemirror-e2e.mjs",
     "test:all": "bun run build && bun run typecheck && bun test && bun run test:node && bun run test:pack && bun run test:e2e",
     "demo": "bun run demo/serve.mjs"
   },
   "devDependencies": {
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.44.2",
     "@huggingface/transformers": "^4.3.2",
     "@types/bun": "^1.3.0",
     "@types/node": "^22.20.0",

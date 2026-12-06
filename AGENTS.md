@@ -9,8 +9,9 @@ Standalone TypeScript package for in-browser WebGPU and local-LLM ghost-text pro
 - `src/webgpu-worker.ts` — Browser Web Worker running `@huggingface/transformers` v4 (`LogitsProcessor` token healing + exact logprobs + streaming + `InterruptableStoppingCriteria`).
 - `src/openai.ts` — Zero-dependency HTTP provider (`/v1/completions` and `llama-server` `/infill`).
 - `src/dom.ts` — Zero-dependency vanilla `<textarea>` mirror-overlay enhancer (`attachGhostPrompt`).
+- `src/codemirror.ts` — CodeMirror 6 `Decoration.widget` extension (`createGhostPromptExtension` / `ghostPrompt`; optional peers `@codemirror/state` + `@codemirror/view`).
 - `src/react.ts` — React 18/19 `useGhostPrompt` hook (`useSyncExternalStore`) + `<GhostTextarea />`.
-- `demo/` — Local interactive demo (`bun run demo`).
+- `demo/` — Local interactive demo (`bun run demo`) with live CodeMirror 6 vs. `<textarea>` switcher.
 
 ## Verification
 

@@ -2,3 +2,4 @@ node_modules/
 dist/
 *.tgz
 demo/worker.bundle.mjs
+demo/cm.bundle.mjs

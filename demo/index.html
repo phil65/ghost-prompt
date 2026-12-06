@@ -100,16 +100,25 @@
   <div class="card">
     <div class="row" style="justify-content: space-between;">
       <strong>Simulated Conversation Context</strong>
-      <select id="scenario">
-        <option value="en-auth">EN — Auth bug fix (try: "can you also add a unit ")</option>
-        <option value="de-deploy">DE — Deployment options (try: "fass das bitte kurz ")</option>
-        <option value="en-mem">EN — WebGPU memory (try: "how do we prevent memo")</option>
-        <option value="none">Turn 1 — Empty chat (history + strict mode)</option>
-      </select>
+      <div class="row">
+        <select id="editorMode">
+          <option value="codemirror" selected>Editor: CodeMirror 6 (ghost-prompt/codemirror)</option>
+          <option value="textarea">Editor: &lt;textarea&gt; (ghost-prompt/dom)</option>
+        </select>
+        <select id="scenario">
+          <option value="en-auth">EN — Auth bug fix (try: "can you also add a unit ")</option>
+          <option value="de-deploy">DE — Deployment options (try: "fass das bitte kurz ")</option>
+          <option value="en-mem">EN — WebGPU memory (try: "how do we prevent memo")</option>
+          <option value="none">Turn 1 — Empty chat (history + strict mode)</option>
+        </select>
+      </div>
     </div>
     <div id="assistantBox" class="assistant-msg"></div>
 
-    <textarea id="prompt" placeholder="Start typing a follow-up prompt…"></textarea>
+    <div id="cmHost"></div>
+    <div id="taHost" style="display: none;">
+      <textarea id="prompt" placeholder="Start typing a follow-up prompt…"></textarea>
+    </div>
     <div class="row" style="justify-content: space-between; margin-top: 10px;">
       <span class="hint">
         <kbd>Tab</kbd> accept · <kbd>Alt+→</kbd> next word · <kbd>Esc</kbd> dismiss
@@ -119,8 +128,10 @@
   </div>
 
   <script type="module">
+    import { GhostPromptStore } from "/dist/index.js";
     import { attachGhostPrompt } from "/dist/dom.js";
     import { WebGpuWorkerProvider } from "/dist/webgpu.js";
+    import { mountCodeMirror } from "/cm.bundle.mjs";
 
     const SCENARIOS = {
       "en-auth": {
@@ -139,11 +150,14 @@
     };
 
     const presetEl = document.getElementById("preset");
+    const editorModeEl = document.getElementById("editorMode");
     const loadBtn = document.getElementById("loadBtn");
     const clearBtn = document.getElementById("clearBtn");
     const statusEl = document.getElementById("status");
     const scenarioEl = document.getElementById("scenario");
     const assistantBox = document.getElementById("assistantBox");
+    const cmHost = document.getElementById("cmHost");
+    const taHost = document.getElementById("taHost");
     const promptEl = document.getElementById("prompt");
     const submitBtn = document.getElementById("submitBtn");
 
@@ -173,63 +187,94 @@
     scenarioEl.addEventListener("change", () => {
       updateScenario();
       const ctx = currentContext();
-      void attached.store.prewarm(ctx.tail, ctx.hints);
+      void store.prewarm(ctx.tail, ctx.hints);
     });
     updateScenario();
 
-    const attached = attachGhostPrompt(promptEl, {
+    // Shared store powers BOTH editors so switching between CodeMirror 6 and <textarea> keeps the loaded model!
+    const store = new GhostPromptStore({
       provider: createProvider(presetEl.value),
-      getConversationTail: () => currentContext().tail,
-      getContextHints: () => currentContext().hints,
-      onStateChange: (snap) => {
-        if (snap.providerState === "loading") {
-          const pct = snap.loadProgress?.progress ? `${Math.round(snap.loadProgress.progress)}%` : "…";
-          statusEl.textContent = `Downloading ${snap.loadProgress?.file ?? ""} ${pct}`;
-        } else if (snap.providerState === "ready") {
-          const lat = snap.lastLatencyMs != null ? ` · ${snap.lastLatencyMs}ms (${snap.source})` : "";
-          statusEl.textContent = `WebGPU ready${lat}`;
-        } else if (snap.providerState === "unsupported") {
-          statusEl.textContent = `History-only (${snap.support?.reason ?? "No WebGPU"})`;
-          loadBtn.disabled = true;
-        } else if (snap.providerState === "error") {
-          statusEl.textContent = `Error: ${snap.error}`;
-        }
-      },
     });
 
-    const supported = await attached.checkSupport();
+    store.subscribe(() => {
+      const snap = store.getSnapshot();
+      if (snap.providerState === "loading") {
+        const pct = snap.loadProgress?.progress ? `${Math.round(snap.loadProgress.progress)}%` : "…";
+        statusEl.textContent = `Downloading ${snap.loadProgress?.file ?? ""} ${pct}`;
+      } else if (snap.providerState === "ready") {
+        const lat = snap.lastLatencyMs != null ? ` · ${snap.lastLatencyMs}ms (${snap.source})` : "";
+        statusEl.textContent = `WebGPU ready${lat}`;
+      } else if (snap.providerState === "unsupported") {
+        statusEl.textContent = `History-only (${snap.support?.reason ?? "No WebGPU"})`;
+        loadBtn.disabled = true;
+      } else if (snap.providerState === "error") {
+        statusEl.textContent = `Error: ${snap.error}`;
+      }
+    });
+
+    const cm = mountCodeMirror(cmHost, {
+      store,
+      getConversationTail: () => currentContext().tail,
+      getContextHints: () => currentContext().hints,
+    });
+
+    const ta = attachGhostPrompt(promptEl, {
+      store,
+      getConversationTail: () => currentContext().tail,
+      getContextHints: () => currentContext().hints,
+    });
+
+    function syncEditorMode() {
+      store.dismiss();
+      const isCm = editorModeEl.value === "codemirror";
+      cmHost.style.display = isCm ? "block" : "none";
+      taHost.style.display = isCm ? "none" : "block";
+      if (isCm) cm.view.focus();
+      else promptEl.focus();
+    }
+    editorModeEl.addEventListener("change", syncEditorMode);
+
+    const supported = await store.checkSupport();
     if (supported) {
       statusEl.textContent = "WebGPU available (click Enable to load)";
     }
 
     presetEl.addEventListener("change", async () => {
-      attached.store.setProvider(createProvider(presetEl.value));
-      const ok = await attached.checkSupport();
+      store.setProvider(createProvider(presetEl.value));
+      const ok = await store.checkSupport();
       loadBtn.disabled = !ok;
       if (ok) statusEl.textContent = "WebGPU available (click Enable to load)";
     });
 
     loadBtn.addEventListener("click", async () => {
       loadBtn.disabled = true;
-      const ok = await attached.loadModel();
+      const ok = await store.loadModel();
       loadBtn.disabled = false;
       if (ok) {
         const ctx = currentContext();
-        void attached.store.prewarm(ctx.tail, ctx.hints);
+        void store.prewarm(ctx.tail, ctx.hints);
       }
-      promptEl.focus();
+      if (editorModeEl.value === "codemirror") cm.view.focus();
+      else promptEl.focus();
     });
 
     clearBtn.addEventListener("click", async () => {
-      await attached.store.clearCache();
+      await store.clearCache();
       statusEl.textContent = "Cache cleared";
     });
 
     submitBtn.addEventListener("click", () => {
-      if (!promptEl.value.trim()) return;
-      attached.recordPrompt(promptEl.value);
-      promptEl.value = "";
-      promptEl.focus();
+      const isCm = editorModeEl.value === "codemirror";
+      const val = isCm ? cm.getValue() : promptEl.value;
+      if (!val.trim()) return;
+      store.recordPrompt(val);
+      if (isCm) {
+        cm.setValue("");
+        cm.view.focus();
+      } else {
+        promptEl.value = "";
+        promptEl.focus();
+      }
     });
   </script>
 </body>

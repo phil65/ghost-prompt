@@ -7,6 +7,7 @@ const distDir = join(root, "dist");
 const ortDir = join(root, "node_modules/onnxruntime-web/dist");
 const demoDir = join(root, "demo");
 const workerOut = join(demoDir, "worker.bundle.mjs");
+const cmOut = join(demoDir, "cm.bundle.mjs");
 
 // Ensure dist/ is built
 if (!existsSync(join(distDir, "index.js"))) {
@@ -14,18 +15,28 @@ if (!existsSync(join(distDir, "index.js"))) {
   Bun.spawnSync(["bun", "run", "build"], { cwd: root, stdio: "inherit" });
 }
 
-// Bundle the WebGPU worker for browser ES modules
-console.log("Bundling demo WebGPU worker...");
-const build = await Bun.build({
-  entrypoints: [join(root, "src/webgpu-worker.ts")],
-  outdir: demoDir,
-  naming: "worker.bundle.mjs",
-  target: "browser",
-  format: "esm",
-  minify: true,
-});
-if (!build.success) {
-  console.error("Worker bundle failed:", build.logs);
+// Bundle the WebGPU worker + CodeMirror 6 demo helper for browser ES modules
+console.log("Bundling demo WebGPU worker and CodeMirror 6 adapter...");
+const [workerBuild, cmBuild] = await Promise.all([
+  Bun.build({
+    entrypoints: [join(root, "src/webgpu-worker.ts")],
+    outdir: demoDir,
+    naming: "worker.bundle.mjs",
+    target: "browser",
+    format: "esm",
+    minify: true,
+  }),
+  Bun.build({
+    entrypoints: [join(demoDir, "cm-entry.ts")],
+    outdir: demoDir,
+    naming: "cm.bundle.mjs",
+    target: "browser",
+    format: "esm",
+    minify: true,
+  }),
+]);
+if (!workerBuild.success || !cmBuild.success) {
+  console.error("Demo bundle failed:", workerBuild.logs, cmBuild.logs);
   process.exit(1);
 }
 
@@ -45,6 +56,8 @@ const server = http.createServer((req, res) => {
     filePath = join(demoDir, "index.html");
   } else if (urlPath === "/worker.bundle.mjs") {
     filePath = workerOut;
+  } else if (urlPath === "/cm.bundle.mjs") {
+    filePath = cmOut;
   } else if (urlPath.startsWith("/dist/")) {
     filePath = join(distDir, urlPath.slice("/dist/".length));
   } else if (urlPath.startsWith("/ort/")) {
