@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-06",
+  "updatedAt": "2026-12-07",
   "models": [
     {
       "id": "quality",
@@ -45,6 +45,28 @@
       "recommendedDtype": "q4f16",
       "verified": true,
       "notes": "Native Fill-in-the-Middle tokens for mid-document editing (~2x RAM of LFM2-700M)."
+    },
+    {
+      "id": "qwen2-5-0-5b-instruct",
+      "label": "Qwen2.5-0.5B-Instruct (~483 MB)",
+      "modelId": "onnx-community/Qwen2.5-0.5B-Instruct",
+      "downloadMb": 483,
+      "languages": "multilingual",
+      "supportsFim": true,
+      "recommendedDtype": "q4f16",
+      "verified": true,
+      "notes": "Auto-discovered qwen2 ONNX model (52,249 HF downloads)."
+    },
+    {
+      "id": "qwen3-0-6b",
+      "label": "Qwen3-0.6B (~570 MB)",
+      "modelId": "onnx-community/Qwen3-0.6B-ONNX",
+      "downloadMb": 570,
+      "languages": "multilingual",
+      "supportsFim": true,
+      "recommendedDtype": "q4f16",
+      "verified": true,
+      "notes": "Auto-discovered qwen3 ONNX model (20,725 HF downloads)."
     }
   ],
   "blocklist": [
