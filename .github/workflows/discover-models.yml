@@ -14,17 +14,17 @@ jobs:
   discover:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7.0.1
+      - uses: oven-sh/setup-bun@v2.2.0
+      - uses: actions/setup-node@v7.2.0
         with:
-          node-version: "22"
+          node-version: "24"
       - run: ONNXRUNTIME_NODE_INSTALL_CUDA=skip bun install --frozen-lockfile
       - run: bun run build
       - name: Discover and smoke-check new onnx-community models
         run: node scripts/discover-models.mjs --smoke --max-mb 750 --max-new 2
       - name: Open PR if models.json changed
-        uses: peter-evans/create-pull-request@v7
+        uses: peter-evans/create-pull-request@v8.1.4
         with:
           branch: chore/update-models-catalog
           commit-message: "chore(models): update verified ONNX model catalog"

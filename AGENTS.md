@@ -17,7 +17,8 @@ Standalone TypeScript package for in-browser WebGPU and local-LLM ghost-text pro
 
 ```bash
 ONNXRUNTIME_NODE_INSTALL_CUDA=skip bun install
-bun run test:all   # build + typecheck + bun test + node smoke + npm pack external TS check
+bun run test:all   # fmt:check + lint + build + typecheck + bun test + node smoke + npm pack external TS check + e2e
+bun run fmt        # bun fmt; typecheck is bun check, tsc only builds dist/ and plays the consumer in test:pack
 ```
 
 ## Key Invariants

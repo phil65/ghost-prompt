@@ -119,6 +119,8 @@ export function useGhostPrompt(options: UseGhostPromptOptions): UseGhostPromptRe
     return () => {
       mountedRef.current--;
       setTimeout(() => {
+        // A mount counter, not a DOM node: StrictMode may have mounted again by now, so read it late
+        // eslint-disable-next-line react-hooks/exhaustive-deps
         if (mountedRef.current === 0 || storeRef.current?.store !== store) {
           void store.dispose();
         }

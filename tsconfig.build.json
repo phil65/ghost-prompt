@@ -1,6 +1,7 @@
 {
   "extends": "./tsconfig.json",
   "compilerOptions": {
+    "types": [],
     "noEmit": false,
     "declaration": true,
     "outDir": "./dist",
