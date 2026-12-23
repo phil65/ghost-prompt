@@ -1,12 +1,6 @@
 export { checkWebGpuSupport, isMobileDevice, type WebGpuCheckOptions } from "./capabilities.js";
 export { PromptCompleter } from "./completer.js";
-export {
-  computeHealPlan,
-  logSoftmaxAt,
-  topKIndices,
-  type DecodeTokenFn,
-  type HealPlan,
-} from "./healing.js";
+export { computeHealPlan, logSoftmaxAt, topKIndices, type DecodeTokenFn, type HealPlan } from "./healing.js";
 export { PromptHistory, type HistoryEntry, type HistoryMatch, type PromptHistoryOptions } from "./history.js";
 export {
   DEFAULT_MODELS_CATALOG_URL,
@@ -19,11 +13,7 @@ export {
   type FetchModelCatalogOptions,
   type ModelCatalog,
 } from "./models.js";
-export {
-  GhostPromptStore,
-  type GhostPromptStoreOptions,
-  type UpdateInputOptions,
-} from "./store.js";
+export { GhostPromptStore, type GhostPromptStoreOptions, type UpdateInputOptions } from "./store.js";
 export {
   extractNextWord,
   formatPromptContext,

@@ -98,9 +98,7 @@ export function getBundledModelCatalog(): ModelCatalog {
  * Fetches the verified remote `models.json` catalog (hosted on GitHub Pages by default),
  * falling back cleanly to the bundled `MODEL_PRESETS` if offline or unreachable.
  */
-export async function fetchModelCatalog(
-  options: FetchModelCatalogOptions = {},
-): Promise<ModelCatalog> {
+export async function fetchModelCatalog(options: FetchModelCatalogOptions = {}): Promise<ModelCatalog> {
   const url = options.url ?? DEFAULT_MODELS_CATALOG_URL;
   const fetchImpl = options.fetch ?? globalThis.fetch?.bind(globalThis);
   if (typeof fetchImpl !== "function") {
@@ -114,9 +112,8 @@ export async function fetchModelCatalog(
     if (!parsed || !Array.isArray(parsed.models) || parsed.models.length === 0) {
       return getBundledModelCatalog();
     }
-    const models = parsed.models.filter(
-      (m): m is CatalogModel =>
-        Boolean(m && typeof m.modelId === "string" && typeof m.label === "string"),
+    const models = parsed.models.filter((m): m is CatalogModel =>
+      Boolean(m && typeof m.modelId === "string" && typeof m.label === "string"),
     );
     if (models.length === 0) return getBundledModelCatalog();
     return {
@@ -142,10 +139,7 @@ function measureOnnxVariantBytes(siblings: HfSibling[], baseName: string): numbe
     if (name === `onnx/${baseName}.onnx`) {
       foundGraph = true;
       total += s.size ?? 0;
-    } else if (
-      name === `onnx/${baseName}.onnx_data` ||
-      name.startsWith(`onnx/${baseName}.onnx_data_`)
-    ) {
+    } else if (name === `onnx/${baseName}.onnx_data` || name.startsWith(`onnx/${baseName}.onnx_data_`)) {
       total += s.size ?? 0;
     }
   }
@@ -159,9 +153,7 @@ function measureOnnxVariantBytes(siblings: HfSibling[], baseName: string): numbe
  * Results not in `verifiedModelIds` are returned with `verified: false` so UIs can clearly
  * label them as experimental.
  */
-export async function discoverHuggingFaceModels(
-  options: DiscoverModelsOptions = {},
-): Promise<DiscoveredModel[]> {
+export async function discoverHuggingFaceModels(options: DiscoverModelsOptions = {}): Promise<DiscoveredModel[]> {
   const author = options.author ?? "onnx-community";
   const maxDownloadMb = options.maxDownloadMb ?? 750;
   const limit = options.limit ?? 50;
@@ -170,8 +162,7 @@ export async function discoverHuggingFaceModels(
     throw new Error("Global fetch is not available in this runtime.");
   }
 
-  const verifiedIds =
-    options.verifiedModelIds ?? new Set(Object.values(MODEL_PRESETS).map((p) => p.modelId));
+  const verifiedIds = options.verifiedModelIds ?? new Set(Object.values(MODEL_PRESETS).map((p) => p.modelId));
   const blocklist = options.blocklist ?? new Set(["onnx-community/gemma-3-270m-ONNX"]);
 
   const url =
@@ -218,10 +209,9 @@ export async function discoverHuggingFaceModels(
 
         if (bytes === null) {
           try {
-            const detailResp = await fetchImpl(
-              `https://huggingface.co/api/models/${modelId}?blobs=true`,
-              { signal: options.signal },
-            );
+            const detailResp = await fetchImpl(`https://huggingface.co/api/models/${modelId}?blobs=true`, {
+              signal: options.signal,
+            });
             if (!detailResp.ok) return null;
             const detail = (await detailResp.json()) as HfApiModel;
             if (detail.gated) return null;

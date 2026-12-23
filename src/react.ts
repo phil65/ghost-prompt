@@ -64,14 +64,8 @@ export interface UseGhostPromptResult extends GhostPromptSnapshot {
  * StrictMode-safe (defers disposal across dev mount -> unmount -> mount cycles).
  */
 export function useGhostPrompt(options: UseGhostPromptOptions): UseGhostPromptResult {
-  const storeRef = useRef<{ key: string | number | undefined; store: GhostPromptStore } | null>(
-    null,
-  );
-  if (
-    !storeRef.current ||
-    storeRef.current.key !== options.resetKey ||
-    storeRef.current.store.isDisposed
-  ) {
+  const storeRef = useRef<{ key: string | number | undefined; store: GhostPromptStore } | null>(null);
+  if (!storeRef.current || storeRef.current.key !== options.resetKey || storeRef.current.store.isDisposed) {
     void storeRef.current?.store.dispose();
     storeRef.current = {
       key: options.resetKey,
@@ -179,10 +173,7 @@ export function useGhostPrompt(options: UseGhostPromptOptions): UseGhostPromptRe
   const prevCandidate = useCallback(() => store.prevCandidate(), [store]);
   const dismiss = useCallback(() => store.dismiss(), [store]);
 
-  const recordPrompt = useCallback(
-    (prompt?: string) => store.recordPrompt(prompt ?? valueRef.current),
-    [store],
-  );
+  const recordPrompt = useCallback((prompt?: string) => store.recordPrompt(prompt ?? valueRef.current), [store]);
 
   const onKeyDown = useCallback(
     (event: KeyboardEvent<HTMLTextAreaElement | HTMLInputElement>) => {
@@ -242,8 +233,7 @@ export function useGhostPrompt(options: UseGhostPromptOptions): UseGhostPromptRe
   };
 }
 
-export interface GhostTextareaProps
-  extends Omit<TextareaHTMLAttributes<HTMLTextAreaElement>, "value" | "onChange"> {
+export interface GhostTextareaProps extends Omit<TextareaHTMLAttributes<HTMLTextAreaElement>, "value" | "onChange"> {
   value: string;
   onChange: (nextValue: string) => void;
   /** Ghost text to display inline after `value`. */

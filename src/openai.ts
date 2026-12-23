@@ -150,9 +150,7 @@ async function consumeSseStream(
           const idx = choice.index ?? 0;
           const b = getBranch(idx);
           const delta = choice.text ?? "";
-          const chunkLps = (choice.logprobs?.token_logprobs ?? []).filter(
-            (v): v is number => typeof v === "number",
-          );
+          const chunkLps = (choice.logprobs?.token_logprobs ?? []).filter((v): v is number => typeof v === "number");
           if (chunkLps.length > 0) b.logprobs.push(...chunkLps);
           if (delta) {
             b.text += delta;
@@ -298,9 +296,7 @@ export class OpenAICompatibleProvider implements CompletionProvider {
         const data = (await resp.json()) as LlamaInfillResponse;
         const text = data.content ?? "";
         const { p0, geoMeanP } = summarizeLogprobs(extractInfillLogprobs(data));
-        const candidates: CompletionCandidate[] = text
-          ? [{ text, p0, geoMeanP, source: "model" }]
-          : [];
+        const candidates: CompletionCandidate[] = text ? [{ text, p0, geoMeanP, source: "model" }] : [];
         return {
           text,
           candidates,
@@ -316,9 +312,7 @@ export class OpenAICompatibleProvider implements CompletionProvider {
       for (const choice of data.choices ?? []) {
         const text = choice.text ?? "";
         if (!text) continue;
-        const lps = (choice.logprobs?.token_logprobs ?? []).filter(
-          (v): v is number => typeof v === "number",
-        );
+        const lps = (choice.logprobs?.token_logprobs ?? []).filter((v): v is number => typeof v === "number");
         const { p0, geoMeanP } = summarizeLogprobs(lps);
         candidates.push({ text, p0, geoMeanP, source: "model" });
       }

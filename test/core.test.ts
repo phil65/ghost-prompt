@@ -42,26 +42,17 @@ describe("text utilities", () => {
     expect(truncated).toContain("Assistant: …");
     expect(truncated.endsWith("\n\nUser: fix ")).toBe(true);
 
-    const withHints = formatPromptContext(
-      "open ",
-      [{ role: "assistant", text: "Done." }],
-      1400,
-      ["src/auth.ts", "src/worker.ts"],
-    );
-    expect(withHints).toBe(
-      "Context: src/auth.ts, src/worker.ts\n\nAssistant: Done.\n\nUser: open ",
-    );
+    const withHints = formatPromptContext("open ", [{ role: "assistant", text: "Done." }], 1400, [
+      "src/auth.ts",
+      "src/worker.ts",
+    ]);
+    expect(withHints).toBe("Context: src/auth.ts, src/worker.ts\n\nAssistant: Done.\n\nUser: open ");
 
     const turn1Hints = formatPromptContext("check ", [], 1400, ["src/cache.ts"]);
     expect(turn1Hints).toBe("Context: src/cache.ts\n\nUser: check ");
 
     // splitPromptContext ends cleanly on "User:" (no trailing space) for exact BPE KV-cache alignment
-    const split = splitPromptContext(
-      "add tests",
-      [{ role: "assistant", text: "Done." }],
-      1400,
-      ["src/auth.ts"],
-    );
+    const split = splitPromptContext("add tests", [{ role: "assistant", text: "Done." }], 1400, ["src/auth.ts"]);
     expect(split.staticPrefix).toBe("Context: src/auth.ts\n\nAssistant: Done.\n\nUser:");
     expect(split.staticPrefix.endsWith(" ")).toBe(false);
     expect(split.draft).toBe(" add tests");
@@ -73,15 +64,13 @@ describe("text utilities", () => {
   test("trimCompletion stops at newlines, turn markers, sentence endings, and late commas", () => {
     expect(trimCompletion("test for this?\nAssistant: Sure!")).toBe("test for this?");
     expect(trimCompletion("push to main. Then deploy.")).toBe("push to main.");
-    expect(trimCompletion("zusammen, wie das geht", { stopCommaAfterWords: 3 })).toBe(
-      "zusammen, wie das geht",
+    expect(trimCompletion("zusammen, wie das geht", { stopCommaAfterWords: 3 })).toBe("zusammen, wie das geht");
+    expect(trimCompletion("fix the memory leak, and then run tests", { stopCommaAfterWords: 3 })).toBe(
+      "fix the memory leak",
     );
-    expect(
-      trimCompletion("fix the memory leak, and then run tests", { stopCommaAfterWords: 3 }),
-    ).toBe("fix the memory leak");
-    expect(
-      trimCompletion("fix the memory leak, and then run tests", { stopCommaAfterWords: 0 }),
-    ).toBe("fix the memory leak, and then run tests");
+    expect(trimCompletion("fix the memory leak, and then run tests", { stopCommaAfterWords: 0 })).toBe(
+      "fix the memory leak, and then run tests",
+    );
     expect(trimCompletion("hello User: ignored")).toBe("hello ");
   });
 
@@ -166,7 +155,7 @@ describe("PromptHistory", () => {
 
     // Frequency × recency: repeated habitual prompt beats a one-off more-recent prompt
     hist.record("commit and push to main"); // count = 3
-    hist.record("commit and tag release");  // count = 1, rank 0 (most recent)
+    hist.record("commit and tag release"); // count = 1, rank 0 (most recent)
     const ranked = hist.match("commit and ");
     expect(ranked?.fullPrompt).toBe("commit and push to main");
     expect(ranked?.count).toBe(3);
@@ -180,9 +169,7 @@ describe("PromptHistory", () => {
   });
 });
 
-function createMockProvider(
-  fn: (req: CompletionRequest) => Promise<CompletionResult>,
-): CompletionProvider {
+function createMockProvider(fn: (req: CompletionRequest) => Promise<CompletionResult>): CompletionProvider {
   return {
     id: "mock",
     async isSupported() {
@@ -531,7 +518,9 @@ describe("WebGpuWorkerProvider & presets", () => {
       expect(progressEvents).toHaveLength(1);
 
       await provider.prewarm("Assistant: Done.\n\nUser:");
-      expect(seenMsgs.some((m) => m.type === "prewarm" && m.payload?.staticPrefix === "Assistant: Done.\n\nUser:")).toBe(true);
+      expect(
+        seenMsgs.some((m) => m.type === "prewarm" && m.payload?.staticPrefix === "Assistant: Done.\n\nUser:"),
+      ).toBe(true);
 
       const res = await provider.complete({
         prefix: "Assistant: Done.\n\nUser: commit and ",

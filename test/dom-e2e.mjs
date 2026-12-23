@@ -132,9 +132,7 @@ try {
   // 1. Typing triggers overlay ghost text with contextHints
   await box.click();
   await box.type("can you ");
-  await page.waitForFunction(
-    () => document.querySelector("[data-ghost-prompt-text]")?.textContent === "add a unit",
-  );
+  await page.waitForFunction(() => document.querySelector("[data-ghost-prompt-text]")?.textContent === "add a unit");
   const callsAfter1 = await page.evaluate(() => window.__E2E__.calls.slice());
   assert.ok(callsAfter1.length >= 1);
   assert.ok(callsAfter1[callsAfter1.length - 1].includes("Context: src/auth.ts, test/auth.test.ts"));
@@ -193,9 +191,7 @@ try {
   await page.evaluate(() => window.__E2E__.attached.store.setMaxCandidates(2));
   await box.fill("");
   await box.type("can you ");
-  await page.waitForFunction(
-    () => document.querySelector("[data-ghost-prompt-text]")?.textContent === "add a unit",
-  );
+  await page.waitForFunction(() => document.querySelector("[data-ghost-prompt-text]")?.textContent === "add a unit");
   await page.keyboard.press("Alt+]");
   assert.equal(await ghost.textContent(), "explain the fix");
   await page.keyboard.press("Alt+[");

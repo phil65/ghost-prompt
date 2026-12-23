@@ -14,10 +14,7 @@ import { WebGpuWorkerProvider, resolveModelId } from "../dist/webgpu.js";
 
 test("Node ESM smoke test across zero-dep exports", async () => {
   assert.equal(resolveModelId("quality"), MODEL_PRESETS.quality.modelId);
-  assert.equal(
-    formatPromptContext("add ", [{ role: "assistant", text: "Done." }]),
-    "Assistant: Done.\n\nUser: add ",
-  );
+  assert.equal(formatPromptContext("add ", [{ role: "assistant", text: "Done." }]), "Assistant: Done.\n\nUser: add ");
   assert.equal(trimCompletion("unit test?\nAssistant: ok"), "unit test?");
 
   const plan = computeHealPlan([1, 2, 3], (ids) => ids.map((i) => ["", "a", " mem", "o"][i]).join(""));

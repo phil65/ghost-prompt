@@ -23,11 +23,7 @@ export type DecodeTokenFn = (ids: number[]) => string;
  *    so compound words (`" Rückm"` -> `[" Rück", "m"]`) can step down to healing the final token
  *    (`"m"` -> `"meldung"`) when no single vocab token starts with `" Rückm"`.
  */
-export function computeHealPlan(
-  fullIds: readonly number[],
-  decode: DecodeTokenFn,
-  maxPop = 3,
-): HealPlan | null {
+export function computeHealPlan(fullIds: readonly number[], decode: DecodeTokenFn, maxPop = 3): HealPlan | null {
   if (fullIds.length < 2) return null;
 
   const limit = Math.min(maxPop, fullIds.length - 1);
@@ -99,10 +95,7 @@ export function topKIndices(logits: ArrayLike<number>, k: number): Array<[number
 }
 
 /** Numerically stable log-softmax probability for a specific `tokenId` over `logits`. */
-export function logSoftmaxAt(
-  logits: ArrayLike<number>,
-  tokenId: number,
-): { logProb: number; prob: number } {
+export function logSoftmaxAt(logits: ArrayLike<number>, tokenId: number): { logProb: number; prob: number } {
   let maxVal = -Infinity;
   for (let i = 0; i < logits.length; i++) {
     const v = logits[i];

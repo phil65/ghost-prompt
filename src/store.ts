@@ -68,8 +68,7 @@ export class GhostPromptStore {
   constructor(options: GhostPromptStoreOptions = {}) {
     this.completer = new PromptCompleter(options);
     this.debounceMs = options.debounceMs ?? 180;
-    this.wordBoundaryDebounceMs =
-      options.wordBoundaryDebounceMs ?? Math.min(70, this.debounceMs);
+    this.wordBoundaryDebounceMs = options.wordBoundaryDebounceMs ?? Math.min(70, this.debounceMs);
     this.chainOnAccept = options.chainOnAccept ?? true;
     this.enabled = options.enabled ?? true;
     this.autoLoadModel = options.autoLoadModel ?? false;
@@ -206,12 +205,7 @@ export class GhostPromptStore {
 
     // Zero-flicker multi-candidate typeahead: if user types along ANY active candidate,
     // immediately slice and switch to it in 0 ms without a new model call!
-    const continued = selectTypeaheadCandidates(
-      value,
-      prevValue,
-      this.snapshot.candidates,
-      this.snapshot.activeIndex,
-    );
+    const continued = selectTypeaheadCandidates(value, prevValue, this.snapshot.candidates, this.snapshot.activeIndex);
     if (continued) {
       const active = continued.candidates[continued.activeIndex];
       this.update({
@@ -261,12 +255,7 @@ export class GhostPromptStore {
     const seq = ++this.requestSeq;
     this.debounceTimer = setTimeout(() => {
       this.debounceTimer = null;
-      void this.runModelCompletion(
-        seq,
-        value,
-        options.conversationTail,
-        options.contextHints,
-      );
+      void this.runModelCompletion(seq, value, options.conversationTail, options.contextHints);
     }, delay);
   }
 
@@ -356,11 +345,7 @@ export class GhostPromptStore {
   dismiss(): void {
     this.echoValue = null;
     this.cancelPending();
-    if (
-      this.snapshot.suggestion ||
-      this.snapshot.candidates.length > 0 ||
-      this.snapshot.isGenerating
-    ) {
+    if (this.snapshot.suggestion || this.snapshot.candidates.length > 0 || this.snapshot.isGenerating) {
       this.update({
         suggestion: "",
         candidates: [],
@@ -379,10 +364,7 @@ export class GhostPromptStore {
   }
 
   /** Proactively prefill the static turn-boundary cache (call when the assistant finishes replying). */
-  async prewarm(
-    conversationTail?: ConversationTurn[],
-    contextHints?: readonly string[],
-  ): Promise<void> {
+  async prewarm(conversationTail?: ConversationTurn[], contextHints?: readonly string[]): Promise<void> {
     if (this.disposed || this.snapshot.providerState !== "ready") return;
     await this.completer.prewarm(conversationTail, contextHints);
   }

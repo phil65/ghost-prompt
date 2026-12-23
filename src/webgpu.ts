@@ -160,9 +160,7 @@ export class WebGpuWorkerProvider implements CompletionProvider {
 
     try {
       const staticPrefix =
-        request.staticPrefix && request.prefix.startsWith(request.staticPrefix)
-          ? request.staticPrefix
-          : undefined;
+        request.staticPrefix && request.prefix.startsWith(request.staticPrefix) ? request.staticPrefix : undefined;
       const result = (await this.call(
         "complete",
         {
@@ -192,9 +190,7 @@ export class WebGpuWorkerProvider implements CompletionProvider {
     if (typeof caches !== "undefined") {
       const cache = await caches.open("transformers-cache");
       const keys = await cache.keys();
-      await Promise.all(
-        keys.filter((req) => req.url.includes(this.modelId)).map((req) => cache.delete(req)),
-      );
+      await Promise.all(keys.filter((req) => req.url.includes(this.modelId)).map((req) => cache.delete(req)));
     }
   }
 

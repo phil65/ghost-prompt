@@ -141,37 +141,25 @@ try {
   // 1. Typing renders Decoration.widget inline at caret with contextHints
   await cmContent.click();
   await page.keyboard.type("can you ");
-  await page.waitForFunction(
-    () => document.querySelector(".cm-ghost-prompt")?.textContent === "add a unit",
-  );
+  await page.waitForFunction(() => document.querySelector(".cm-ghost-prompt")?.textContent === "add a unit");
   const callsAfter1 = await page.evaluate(() => window.__CM_E2E__.calls.slice());
   assert.ok(callsAfter1.length >= 1);
   assert.ok(callsAfter1[callsAfter1.length - 1].includes("Context: src/auth.ts"));
 
   // 2. Zero-flicker typeahead trims widget text without re-calling provider
   await page.keyboard.type("ad");
-  await page.waitForFunction(
-    () => document.querySelector(".cm-ghost-prompt")?.textContent === "d a unit",
-  );
+  await page.waitForFunction(() => document.querySelector(".cm-ghost-prompt")?.textContent === "d a unit");
   assert.equal(await page.evaluate(() => window.__CM_E2E__.calls.length), callsAfter1.length);
 
   // 3. Alt+ArrowRight accepts one word ("d") and leaves " a unit"
   await page.keyboard.press("Alt+ArrowRight");
-  assert.equal(
-    await page.evaluate(() => window.__CM_E2E__.view.state.doc.toString()),
-    "can you add",
-  );
+  assert.equal(await page.evaluate(() => window.__CM_E2E__.view.state.doc.toString()), "can you add");
   assert.equal(await ghost.textContent(), " a unit");
 
   // 4. Tab accepts remaining phrase (" a unit") AND chains next completion immediately
   await page.keyboard.press("Tab");
-  assert.equal(
-    await page.evaluate(() => window.__CM_E2E__.view.state.doc.toString()),
-    "can you add a unit",
-  );
-  await page.waitForFunction(
-    () => document.querySelector(".cm-ghost-prompt")?.textContent === " test for auth?",
-  );
+  assert.equal(await page.evaluate(() => window.__CM_E2E__.view.state.doc.toString()), "can you add a unit");
+  await page.waitForFunction(() => document.querySelector(".cm-ghost-prompt")?.textContent === " test for auth?");
 
   // 5. Moving cursor away from end suppresses ghost widget
   await page.keyboard.press("ArrowLeft");
@@ -179,9 +167,7 @@ try {
 
   // 6. Moving back to end + Escape dismisses cleanly
   await page.keyboard.press("ArrowRight");
-  await page.waitForFunction(
-    () => document.querySelector(".cm-ghost-prompt")?.textContent === " test for auth?",
-  );
+  await page.waitForFunction(() => document.querySelector(".cm-ghost-prompt")?.textContent === " test for auth?");
   await page.keyboard.press("Escape");
   await page.waitForFunction(() => document.querySelector(".cm-ghost-prompt") === null);
 
@@ -193,22 +179,14 @@ try {
   });
   await cmContent.click();
   await page.keyboard.type("can you ");
-  await page.waitForFunction(
-    () => document.querySelector(".cm-ghost-prompt")?.textContent === "add a unit",
-  );
+  await page.waitForFunction(() => document.querySelector(".cm-ghost-prompt")?.textContent === "add a unit");
   await page.keyboard.press("Alt+]");
-  await page.waitForFunction(
-    () => document.querySelector(".cm-ghost-prompt")?.textContent === "explain the fix",
-  );
+  await page.waitForFunction(() => document.querySelector(".cm-ghost-prompt")?.textContent === "explain the fix");
   await page.keyboard.press("Alt+[");
-  await page.waitForFunction(
-    () => document.querySelector(".cm-ghost-prompt")?.textContent === "add a unit",
-  );
+  await page.waitForFunction(() => document.querySelector(".cm-ghost-prompt")?.textContent === "add a unit");
   const callsBeforeSwitch = await page.evaluate(() => window.__CM_E2E__.calls.length);
   await page.keyboard.type("ex");
-  await page.waitForFunction(
-    () => document.querySelector(".cm-ghost-prompt")?.textContent === "plain the fix",
-  );
+  await page.waitForFunction(() => document.querySelector(".cm-ghost-prompt")?.textContent === "plain the fix");
   assert.equal(await page.evaluate(() => window.__CM_E2E__.calls.length), callsBeforeSwitch);
 
   // 8. Clean destroy

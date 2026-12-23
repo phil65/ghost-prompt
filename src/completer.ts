@@ -98,17 +98,9 @@ export class PromptCompleter {
   }
 
   /** Proactively prefill the static conversation prefix (e.g. when an assistant message finishes). */
-  async prewarm(
-    conversationTail?: ConversationTurn[],
-    contextHints?: readonly string[],
-  ): Promise<void> {
+  async prewarm(conversationTail?: ConversationTurn[], contextHints?: readonly string[]): Promise<void> {
     if (!this.provider?.prewarm) return;
-    const { staticPrefix } = splitPromptContext(
-      "",
-      conversationTail,
-      this.maxContextChars,
-      contextHints,
-    );
+    const { staticPrefix } = splitPromptContext("", conversationTail, this.maxContextChars, contextHints);
     if (!staticPrefix) return;
     await this.provider.prewarm(staticPrefix);
   }
@@ -121,14 +113,9 @@ export class PromptCompleter {
       return { text: "", p0: 0, geoMeanP: 0, source: "none", latencyMs: 0, aborted: true };
     }
 
-    const hasConversation = Boolean(
-      conversationTail && conversationTail.some((t) => t.text.trim().length > 0),
-    );
+    const hasConversation = Boolean(conversationTail && conversationTail.some((t) => t.text.trim().length > 0));
 
-    const requestedCandidates = Math.max(
-      1,
-      Math.min(5, request.maxCandidates ?? this.maxCandidates),
-    );
+    const requestedCandidates = Math.max(1, Math.min(5, request.maxCandidates ?? this.maxCandidates));
 
     // 1. Instant local prompt-history match (0 ms, works offline and without WebGPU)
     if (this.history) {
@@ -162,22 +149,14 @@ export class PromptCompleter {
       return { text: "", candidates: [], p0: 0, geoMeanP: 0, source: "none", latencyMs: 0 };
     }
 
-    const tier =
-      !hasConversation && this.turn1Mode === "strict"
-        ? this.turn1Thresholds
-        : this.turn2Thresholds;
+    const tier = !hasConversation && this.turn1Mode === "strict" ? this.turn1Thresholds : this.turn2Thresholds;
 
     const maxTokens = request.maxTokens ?? tier.maxTokens;
     const minP0 = request.minP0 ?? tier.minP0;
     const minGeoMeanP = request.minGeoMeanP ?? tier.minGeoMeanP;
     const stopCommaAfterWords = request.stopCommaAfterWords ?? this.stopCommaAfterWords;
 
-    const { staticPrefix, draft } = splitPromptContext(
-      prefix,
-      conversationTail,
-      this.maxContextChars,
-      contextHints,
-    );
+    const { staticPrefix, draft } = splitPromptContext(prefix, conversationTail, this.maxContextChars, contextHints);
     const framedPrefix = staticPrefix + draft;
 
     const raw = await this.provider.complete({

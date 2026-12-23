@@ -79,12 +79,7 @@ export function formatPromptContext(
   maxContextChars = 1400,
   contextHints?: readonly string[],
 ): string {
-  const { staticPrefix, draft } = splitPromptContext(
-    prefix,
-    conversationTail,
-    maxContextChars,
-    contextHints,
-  );
+  const { staticPrefix, draft } = splitPromptContext(prefix, conversationTail, maxContextChars, contextHints);
   return staticPrefix + draft;
 }
 
@@ -149,11 +144,7 @@ export function extractNextWord(suggestion: string): { accepted: string; remaini
  * Zero-flicker typeahead: if the user appended characters that match the start of the active
  * ghost suggestion, returns the sliced remaining suggestion; otherwise returns `null`.
  */
-export function sliceTypeahead(
-  currentValue: string,
-  previousValue: string,
-  activeSuggestion: string,
-): string | null {
+export function sliceTypeahead(currentValue: string, previousValue: string, activeSuggestion: string): string | null {
   if (!activeSuggestion) return null;
   if (currentValue.length <= previousValue.length) return null;
   if (!currentValue.startsWith(previousValue)) return null;

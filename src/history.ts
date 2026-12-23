@@ -62,10 +62,7 @@ export class PromptHistory {
       lastUsed: Date.now(),
     };
 
-    this.items = [updated, ...this.items.filter((item) => item.text.toLowerCase() !== lower)].slice(
-      0,
-      this.maxItems,
-    );
+    this.items = [updated, ...this.items.filter((item) => item.text.toLowerCase() !== lower)].slice(0, this.maxItems);
     this.persist();
   }
 
@@ -81,21 +78,14 @@ export class PromptHistory {
    * Returns up to `limit` distinct historical prompts starting with `prefix` (case-insensitive),
    * ranked descending by `frequency × recency`.
    */
-  matchMany(
-    prefix: string,
-    limit = 3,
-    extraPrompts?: readonly string[],
-  ): HistoryMatch[] {
+  matchMany(prefix: string, limit = 3, extraPrompts?: readonly string[]): HistoryMatch[] {
     if (limit <= 0 || prefix.length < this.minPrefixLength) return [];
     const trimmedStart = prefix.trimStart();
     if (trimmedStart.length < this.minPrefixLength) return [];
 
     const needle = trimmedStart.toLowerCase();
     const pool: HistoryEntry[] = extraPrompts?.length
-      ? [
-          ...extraPrompts.map((text) => ({ text, count: 1, lastUsed: Date.now() })),
-          ...this.items,
-        ]
+      ? [...extraPrompts.map((text) => ({ text, count: 1, lastUsed: Date.now() })), ...this.items]
       : this.items;
 
     const scored: Array<{ score: number; match: HistoryMatch }> = [];
@@ -154,12 +144,7 @@ export class PromptHistory {
         if (typeof item === "string" && item.length > 0) {
           // Backwards-compatible migration from v0.1.0 string[] format
           hydrated.push({ text: item, count: 1, lastUsed: 0 });
-        } else if (
-          item &&
-          typeof item === "object" &&
-          typeof item.text === "string" &&
-          item.text.length > 0
-        ) {
+        } else if (item && typeof item === "object" && typeof item.text === "string" && item.text.length > 0) {
           hydrated.push({
             text: item.text,
             count: typeof item.count === "number" && item.count > 0 ? item.count : 1,

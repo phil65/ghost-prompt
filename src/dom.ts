@@ -148,8 +148,7 @@ export function attachGhostPrompt(
   let isComposing = false;
 
   const isCursorAtEnd = () =>
-    textarea.selectionStart === textarea.value.length &&
-    textarea.selectionEnd === textarea.value.length;
+    textarea.selectionStart === textarea.value.length && textarea.selectionEnd === textarea.value.length;
 
   const notifyInput = () => {
     if (isComposing) return;
@@ -205,12 +204,7 @@ export function attachGhostPrompt(
       return;
     }
 
-    if (
-      event.altKey &&
-      !event.ctrlKey &&
-      !event.metaKey &&
-      (event.key === "]" || event.code === "BracketRight")
-    ) {
+    if (event.altKey && !event.ctrlKey && !event.metaKey && (event.key === "]" || event.code === "BracketRight")) {
       if (snap.candidates.length > 1) {
         event.preventDefault();
         store.nextCandidate();
@@ -218,12 +212,7 @@ export function attachGhostPrompt(
       return;
     }
 
-    if (
-      event.altKey &&
-      !event.ctrlKey &&
-      !event.metaKey &&
-      (event.key === "[" || event.code === "BracketLeft")
-    ) {
+    if (event.altKey && !event.ctrlKey && !event.metaKey && (event.key === "[" || event.code === "BracketLeft")) {
       if (snap.candidates.length > 1) {
         event.preventDefault();
         store.prevCandidate();

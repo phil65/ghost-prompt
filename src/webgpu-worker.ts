@@ -48,7 +48,17 @@ interface SnapshotEntry {
   key: string;
   type: Tensor["type"];
   dims: number[];
-  data: Uint8Array | Uint16Array | Uint32Array | Int8Array | Int16Array | Int32Array | Float32Array | Float64Array | BigInt64Array | BigUint64Array;
+  data:
+    | Uint8Array
+    | Uint16Array
+    | Uint32Array
+    | Int8Array
+    | Int16Array
+    | Int32Array
+    | Float32Array
+    | Float64Array
+    | BigInt64Array
+    | BigUint64Array;
 }
 
 interface StaticPrefixSnapshot {
@@ -81,11 +91,7 @@ class GhostLogitsProcessor extends LogitsProcessor {
   private healedFullWord = false;
   readonly steps: RecordedStep[] = [];
 
-  constructor(
-    tok: TokenizerLike,
-    heal: HealPlan | null,
-    onNewToken?: (steps: RecordedStep[]) => void,
-  ) {
+  constructor(tok: TokenizerLike, heal: HealPlan | null, onNewToken?: (steps: RecordedStep[]) => void) {
     super();
     this.tokenizer = tok;
     this.heal = heal;
@@ -217,9 +223,7 @@ function summarizeSteps(
   }
   const p0 = scoringSteps.length > 0 ? scoringSteps[0].prob : 0;
   const geoMeanP =
-    scoringSteps.length > 0
-      ? Math.exp(scoringSteps.reduce((sum, s) => sum + s.logProb, 0) / scoringSteps.length)
-      : 0;
+    scoringSteps.length > 0 ? Math.exp(scoringSteps.reduce((sum, s) => sum + s.logProb, 0) / scoringSteps.length) : 0;
 
   return {
     text: decoded,
@@ -432,10 +436,7 @@ class BranchCaptureProcessor extends LogitsProcessor {
     return logits;
   }
 
-  private captureTopMatching(
-    data: Float32Array,
-    prefix: string,
-  ): "captured" | "replay_exact" | "none" {
+  private captureTopMatching(data: Float32Array, prefix: string): "captured" | "replay_exact" | "none" {
     const top = topKIndices(data, 512);
     const matching: number[] = [];
     for (const [, id] of top) {
@@ -531,9 +532,7 @@ async function tileCacheForBatch(cache: DynamicCache, batchSize: number): Promis
     const tensor = cache[key] as Tensor & {
       ort_tensor?: { getData(): Promise<SnapshotEntry["data"]> };
     };
-    const src = tensor.ort_tensor?.getData
-      ? await tensor.ort_tensor.getData()
-      : (tensor.data as SnapshotEntry["data"]);
+    const src = tensor.ort_tensor?.getData ? await tensor.ort_tensor.getData() : (tensor.data as SnapshotEntry["data"]);
     const Ctor = src.constructor as new (len: number) => SnapshotEntry["data"];
     const tiled = new Ctor(src.length * batchSize);
     for (let b = 0; b < batchSize; b++) {
@@ -591,15 +590,11 @@ async function handleCompleteMulti(
 
     const step1NewTokens = heal ? heal.poppedCount + 1 : 1;
     await m.generate({
-      input_ids: new Tensor("int64", BigInt64Array.from(trimmedIds.map(BigInt)), [
+      input_ids: new Tensor("int64", BigInt64Array.from(trimmedIds.map(BigInt)), [1, trimmedIds.length]),
+      attention_mask: new Tensor("int64", BigInt64Array.from(Array(trimmedIds.length).fill(1n)), [
         1,
         trimmedIds.length,
       ]),
-      attention_mask: new Tensor(
-        "int64",
-        BigInt64Array.from(Array(trimmedIds.length).fill(1n)),
-        [1, trimmedIds.length],
-      ),
       past_key_values: branchBaseCache,
       max_new_tokens: step1NewTokens,
       do_sample: false,
@@ -669,16 +664,8 @@ async function handleCompleteMulti(
     batchLpList.push(batchProc);
 
     // Pass 2: decode all K branches in parallel in a single batched pass
-    const bInputIds = new Tensor(
-      "int64",
-      BigInt64Array.from(branches.map((b) => BigInt(b.tokenId))),
-      [K, 1],
-    );
-    const bMask = new Tensor(
-      "int64",
-      BigInt64Array.from(Array(K * (baseSeqLen + 1)).fill(1n)),
-      [K, baseSeqLen + 1],
-    );
+    const bInputIds = new Tensor("int64", BigInt64Array.from(branches.map((b) => BigInt(b.tokenId))), [K, 1]);
+    const bMask = new Tensor("int64", BigInt64Array.from(Array(K * (baseSeqLen + 1)).fill(1n)), [K, baseSeqLen + 1]);
 
     await m.generate({
       input_ids: bInputIds,
@@ -790,15 +777,8 @@ async function handleComplete(
   }
 
   const inputs: Record<string, unknown> = {
-    input_ids: new Tensor("int64", BigInt64Array.from(trimmedIds.map(BigInt)), [
-      1,
-      trimmedIds.length,
-    ]),
-    attention_mask: new Tensor(
-      "int64",
-      BigInt64Array.from(Array(trimmedIds.length).fill(1n)),
-      [1, trimmedIds.length],
-    ),
+    input_ids: new Tensor("int64", BigInt64Array.from(trimmedIds.map(BigInt)), [1, trimmedIds.length]),
+    attention_mask: new Tensor("int64", BigInt64Array.from(Array(trimmedIds.length).fill(1n)), [1, trimmedIds.length]),
   };
 
   const proc = new GhostLogitsProcessor(
@@ -891,9 +871,7 @@ workerSelf.onmessage = (event: MessageEvent<WorkerInboundMessage>) => {
           const cache = await caches.open("transformers-cache");
           const keys = await cache.keys();
           await Promise.all(
-            keys
-              .filter((req) => req.url.includes(msg.payload.modelId))
-              .map((req) => cache.delete(req)),
+            keys.filter((req) => req.url.includes(msg.payload.modelId)).map((req) => cache.delete(req)),
           );
         }
         result = { cleared: true };

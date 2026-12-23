@@ -18,15 +18,7 @@ const getArg = (name, fallback) => {
 const MAX_MB = Number(getArg("max-mb", "750"));
 const MAX_NEW = Number(getArg("max-new", "3"));
 
-const SUPPORTED_ARCHS = new Set([
-  "lfm2",
-  "llama",
-  "qwen2",
-  "qwen3",
-  "gemma3_text",
-  "mistral",
-  "phi3",
-]);
+const SUPPORTED_ARCHS = new Set(["lfm2", "llama", "qwen2", "qwen3", "gemma3_text", "mistral", "phi3"]);
 
 async function fetchJson(url) {
   const resp = await fetch(url);

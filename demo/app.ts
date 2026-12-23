@@ -1,9 +1,4 @@
-import {
-  GhostPromptStore,
-  discoverHuggingFaceModels,
-  fetchModelCatalog,
-  type CatalogModel,
-} from "../src/index.js";
+import { GhostPromptStore, discoverHuggingFaceModels, fetchModelCatalog, type CatalogModel } from "../src/index.js";
 import { attachGhostPrompt } from "../src/dom.js";
 import { WebGpuWorkerProvider } from "../src/webgpu.js";
 import { mountCodeMirror } from "./cm-entry.js";
@@ -67,8 +62,7 @@ populateVerifiedOptions(catalog.models);
 function createProvider(modelId: string): WebGpuWorkerProvider {
   return new WebGpuWorkerProvider({
     model: modelId,
-    createWorker: () =>
-      new Worker(new URL("./worker.bundle.mjs", import.meta.url), { type: "module" }),
+    createWorker: () => new Worker(new URL("./worker.bundle.mjs", import.meta.url), { type: "module" }),
   });
 }
 
@@ -83,9 +77,7 @@ function currentContext() {
 function updateScenario() {
   const sc = SCENARIOS[scenarioEl.value] ?? SCENARIOS.none;
   assistantBox.style.display = sc.text ? "block" : "none";
-  assistantBox.textContent = sc.text
-    ? `Context: ${sc.hints.join(", ")}\nAssistant: ${sc.text}`
-    : "";
+  assistantBox.textContent = sc.text ? `Context: ${sc.hints.join(", ")}\nAssistant: ${sc.text}` : "";
 }
 
 const store = new GhostPromptStore({

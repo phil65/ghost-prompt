@@ -1,148 +1,197 @@
 <!doctype html>
 <html lang="en">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>👻</text></svg>" />
-  <title>ghost-prompt — In-Browser WebGPU Prompt Autocomplete Demo</title>
-  <style>
-    :root { color-scheme: dark; }
-    body {
-      font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
-      background: #0d1117;
-      color: #e6edf3;
-      max-width: 780px;
-      margin: 40px auto;
-      padding: 0 20px;
-      line-height: 1.5;
-    }
-    header { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; flex-wrap: wrap; }
-    h1 { font-size: 1.45rem; margin: 0 0 6px; }
-    a { color: #58a6ff; text-decoration: none; font-size: 0.88rem; }
-    a:hover { text-decoration: underline; }
-    p.sub { color: #8b949e; margin: 0 0 20px; font-size: 0.92rem; }
-    .card {
-      background: #161b22;
-      border: 1px solid #30363d;
-      border-radius: 10px;
-      padding: 16px;
-      margin-bottom: 16px;
-    }
-    .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
-    select, button {
-      background: #21262d;
-      color: #e6edf3;
-      border: 1px solid #30363d;
-      border-radius: 6px;
-      padding: 6px 12px;
-      font-size: 0.88rem;
-      cursor: pointer;
-    }
-    button.primary { background: #238636; border-color: #2ea043; }
-    button:disabled { opacity: 0.5; cursor: not-allowed; }
-    .pill {
-      font-size: 0.8rem;
-      color: #8b949e;
-      background: #0d1117;
-      border: 1px solid #30363d;
-      border-radius: 999px;
-      padding: 3px 10px;
-    }
-    .assistant-msg {
-      font-size: 0.9rem;
-      color: #c9d1d9;
-      background: #0d1117;
-      border-left: 3px solid #58a6ff;
-      padding: 10px 12px;
-      border-radius: 4px;
-      margin: 10px 0 14px;
-      white-space: pre-wrap;
-    }
-    textarea {
-      width: 100%;
-      min-height: 92px;
-      box-sizing: border-box;
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: 0.95rem;
-      line-height: 1.5;
-      padding: 10px 12px;
-      border: 1px solid #30363d;
-      border-radius: 8px;
-      color: #e6edf3;
-      background: transparent;
-      resize: vertical;
-      outline: none;
-    }
-    textarea:focus { border-color: #58a6ff; }
-    .hint { font-size: 0.8rem; color: #8b949e; }
-    kbd {
-      background: #21262d;
-      border: 1px solid #30363d;
-      border-radius: 4px;
-      padding: 1px 5px;
-      font-size: 0.75rem;
-    }
-  </style>
-</head>
-<body>
-  <header>
-    <h1>ghost-prompt</h1>
-    <div class="row">
-      <a href="https://github.com/phil65/ghost-prompt">GitHub</a>
-      <a href="https://www.npmjs.com/package/ghost-prompt">npm</a>
-    </div>
-  </header>
-  <p class="sub">100% client-side WebGPU ghost-text prompt &amp; prose autocompletion (LFM2 + static turn-boundary cache + local prompt history). Zero server calls.</p>
-
-  <div class="card">
-    <div class="row">
-      <select id="preset">
-        <option value="onnx-community/LFM2-700M-ONNX" selected>Quality — LFM2-700M (~496 MB)</option>
-      </select>
-      <button id="loadBtn" class="primary">Enable WebGPU Model</button>
-      <button id="browseHfBtn" title="Query live ungated <= 750 MB ONNX models from Hugging Face">Browse HF…</button>
-      <button id="clearBtn">Clear Cache</button>
-      <span id="status" class="pill">Checking WebGPU…</span>
-    </div>
-  </div>
-
-  <div class="card">
-    <div class="row" style="justify-content: space-between;">
-      <strong>Simulated Conversation Context</strong>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link
+      rel="icon"
+      href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>👻</text></svg>"
+    />
+    <title>ghost-prompt — In-Browser WebGPU Prompt Autocomplete Demo</title>
+    <style>
+      :root {
+        color-scheme: dark;
+      }
+      body {
+        font-family:
+          ui-sans-serif,
+          system-ui,
+          -apple-system,
+          sans-serif;
+        background: #0d1117;
+        color: #e6edf3;
+        max-width: 780px;
+        margin: 40px auto;
+        padding: 0 20px;
+        line-height: 1.5;
+      }
+      header {
+        display: flex;
+        justify-content: space-between;
+        align-items: baseline;
+        gap: 12px;
+        flex-wrap: wrap;
+      }
+      h1 {
+        font-size: 1.45rem;
+        margin: 0 0 6px;
+      }
+      a {
+        color: #58a6ff;
+        text-decoration: none;
+        font-size: 0.88rem;
+      }
+      a:hover {
+        text-decoration: underline;
+      }
+      p.sub {
+        color: #8b949e;
+        margin: 0 0 20px;
+        font-size: 0.92rem;
+      }
+      .card {
+        background: #161b22;
+        border: 1px solid #30363d;
+        border-radius: 10px;
+        padding: 16px;
+        margin-bottom: 16px;
+      }
+      .row {
+        display: flex;
+        gap: 10px;
+        align-items: center;
+        flex-wrap: wrap;
+      }
+      select,
+      button {
+        background: #21262d;
+        color: #e6edf3;
+        border: 1px solid #30363d;
+        border-radius: 6px;
+        padding: 6px 12px;
+        font-size: 0.88rem;
+        cursor: pointer;
+      }
+      button.primary {
+        background: #238636;
+        border-color: #2ea043;
+      }
+      button:disabled {
+        opacity: 0.5;
+        cursor: not-allowed;
+      }
+      .pill {
+        font-size: 0.8rem;
+        color: #8b949e;
+        background: #0d1117;
+        border: 1px solid #30363d;
+        border-radius: 999px;
+        padding: 3px 10px;
+      }
+      .assistant-msg {
+        font-size: 0.9rem;
+        color: #c9d1d9;
+        background: #0d1117;
+        border-left: 3px solid #58a6ff;
+        padding: 10px 12px;
+        border-radius: 4px;
+        margin: 10px 0 14px;
+        white-space: pre-wrap;
+      }
+      textarea {
+        width: 100%;
+        min-height: 92px;
+        box-sizing: border-box;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 0.95rem;
+        line-height: 1.5;
+        padding: 10px 12px;
+        border: 1px solid #30363d;
+        border-radius: 8px;
+        color: #e6edf3;
+        background: transparent;
+        resize: vertical;
+        outline: none;
+      }
+      textarea:focus {
+        border-color: #58a6ff;
+      }
+      .hint {
+        font-size: 0.8rem;
+        color: #8b949e;
+      }
+      kbd {
+        background: #21262d;
+        border: 1px solid #30363d;
+        border-radius: 4px;
+        padding: 1px 5px;
+        font-size: 0.75rem;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>ghost-prompt</h1>
       <div class="row">
-        <select id="editorMode">
-          <option value="codemirror" selected>Editor: CodeMirror 6 (ghost-prompt/codemirror)</option>
-          <option value="textarea">Editor: &lt;textarea&gt; (ghost-prompt/dom)</option>
+        <a href="https://github.com/phil65/ghost-prompt">GitHub</a>
+        <a href="https://www.npmjs.com/package/ghost-prompt">npm</a>
+      </div>
+    </header>
+    <p class="sub">
+      100% client-side WebGPU ghost-text prompt &amp; prose autocompletion (LFM2 + static turn-boundary cache + local
+      prompt history). Zero server calls.
+    </p>
+
+    <div class="card">
+      <div class="row">
+        <select id="preset">
+          <option value="onnx-community/LFM2-700M-ONNX" selected>Quality — LFM2-700M (~496 MB)</option>
         </select>
-        <select id="maxCandidates" title="Opt-in multi-candidate batched predictions (Alt+] / Alt+[ to cycle)">
-          <option value="1" selected>Candidates: 1</option>
-          <option value="3">Candidates: 3 (Alt+]/[)</option>
-        </select>
-        <select id="scenario">
-          <option value="en-auth">EN — Auth bug fix (try: "can you also add a unit ")</option>
-          <option value="de-deploy">DE — Deployment options (try: "fass das bitte kurz ")</option>
-          <option value="en-mem">EN — WebGPU memory (try: "how do we prevent memo")</option>
-          <option value="none">Turn 1 — Empty chat (history + strict mode)</option>
-        </select>
+        <button id="loadBtn" class="primary">Enable WebGPU Model</button>
+        <button id="browseHfBtn" title="Query live ungated <= 750 MB ONNX models from Hugging Face">Browse HF…</button>
+        <button id="clearBtn">Clear Cache</button>
+        <span id="status" class="pill">Checking WebGPU…</span>
       </div>
     </div>
-    <div id="assistantBox" class="assistant-msg"></div>
 
-    <div id="cmHost"></div>
-    <div id="taHost" style="display: none;">
-      <textarea id="prompt" placeholder="Start typing a follow-up prompt…"></textarea>
-    </div>
-    <div class="row" style="justify-content: space-between; margin-top: 10px;">
-      <span class="hint">
-        <kbd>Tab</kbd> accept · <kbd>Alt+→</kbd> next word · <kbd>Alt+]</kbd>/<kbd>[</kbd> cycle · <kbd>Esc</kbd> dismiss
-      </span>
-      <div class="row">
-        <span id="candBadge" class="pill" style="display: none;"></span>
-        <button id="submitBtn">Submit (save to history)</button>
+    <div class="card">
+      <div class="row" style="justify-content: space-between">
+        <strong>Simulated Conversation Context</strong>
+        <div class="row">
+          <select id="editorMode">
+            <option value="codemirror" selected>Editor: CodeMirror 6 (ghost-prompt/codemirror)</option>
+            <option value="textarea">Editor: &lt;textarea&gt; (ghost-prompt/dom)</option>
+          </select>
+          <select id="maxCandidates" title="Opt-in multi-candidate batched predictions (Alt+] / Alt+[ to cycle)">
+            <option value="1" selected>Candidates: 1</option>
+            <option value="3">Candidates: 3 (Alt+]/[)</option>
+          </select>
+          <select id="scenario">
+            <option value="en-auth">EN — Auth bug fix (try: "can you also add a unit ")</option>
+            <option value="de-deploy">DE — Deployment options (try: "fass das bitte kurz ")</option>
+            <option value="en-mem">EN — WebGPU memory (try: "how do we prevent memo")</option>
+            <option value="none">Turn 1 — Empty chat (history + strict mode)</option>
+          </select>
+        </div>
+      </div>
+      <div id="assistantBox" class="assistant-msg"></div>
+
+      <div id="cmHost"></div>
+      <div id="taHost" style="display: none">
+        <textarea id="prompt" placeholder="Start typing a follow-up prompt…"></textarea>
+      </div>
+      <div class="row" style="justify-content: space-between; margin-top: 10px">
+        <span class="hint">
+          <kbd>Tab</kbd> accept · <kbd>Alt+→</kbd> next word · <kbd>Alt+]</kbd>/<kbd>[</kbd> cycle ·
+          <kbd>Esc</kbd> dismiss
+        </span>
+        <div class="row">
+          <span id="candBadge" class="pill" style="display: none"></span>
+          <button id="submitBtn">Submit (save to history)</button>
+        </div>
       </div>
     </div>
-  </div>
 
-  <script type="module" src="./app.bundle.mjs"></script>
-</body>
+    <script type="module" src="./app.bundle.mjs"></script>
+  </body>
 </html>

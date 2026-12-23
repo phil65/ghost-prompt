@@ -1,17 +1,5 @@
-import {
-  Prec,
-  StateEffect,
-  StateField,
-  type Extension,
-} from "@codemirror/state";
-import {
-  Decoration,
-  EditorView,
-  ViewPlugin,
-  WidgetType,
-  keymap,
-  type ViewUpdate,
-} from "@codemirror/view";
+import { Prec, StateEffect, StateField, type Extension } from "@codemirror/state";
+import { Decoration, EditorView, ViewPlugin, WidgetType, keymap, type ViewUpdate } from "@codemirror/view";
 import { GhostPromptStore, type GhostPromptStoreOptions } from "./store.js";
 import type { ConversationTurn, GhostPromptSnapshot } from "./types.js";
 
@@ -95,9 +83,7 @@ class GhostTextWidget extends WidgetType {
  * - `Alt+]` / `Alt+[`: cycle between alternative candidates (when `maxCandidates > 1`)
  * - `Escape`: dismiss suggestion
  */
-export function createGhostPromptExtension(
-  options: GhostPromptExtensionOptions = {},
-): GhostPromptExtensionHandle {
+export function createGhostPromptExtension(options: GhostPromptExtensionOptions = {}): GhostPromptExtensionHandle {
   const ownsStore = !options.store;
   const store = options.store ?? new GhostPromptStore(options);
   const ghostColor = options.ghostColor ?? "rgba(128, 128, 128, 0.55)";
@@ -118,21 +104,18 @@ export function createGhostPromptExtension(
     },
   });
 
-  const ghostDecorations = EditorView.decorations.compute(
-    [ghostTextField, "selection", "doc"],
-    (state) => {
-      const suggestion = state.field(ghostTextField);
-      if (!suggestion) return Decoration.none;
-      const sel = state.selection.main;
-      if (!sel.empty || sel.head !== state.doc.length) return Decoration.none;
-      return Decoration.set([
-        Decoration.widget({
-          widget: new GhostTextWidget(suggestion, ghostColor),
-          side: 1,
-        }).range(sel.head),
-      ]);
-    },
-  );
+  const ghostDecorations = EditorView.decorations.compute([ghostTextField, "selection", "doc"], (state) => {
+    const suggestion = state.field(ghostTextField);
+    if (!suggestion) return Decoration.none;
+    const sel = state.selection.main;
+    if (!sel.empty || sel.head !== state.doc.length) return Decoration.none;
+    return Decoration.set([
+      Decoration.widget({
+        widget: new GhostTextWidget(suggestion, ghostColor),
+        side: 1,
+      }).range(sel.head),
+    ]);
+  });
 
   const syncPlugin = ViewPlugin.fromClass(
     class {
