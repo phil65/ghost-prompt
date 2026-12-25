@@ -98,6 +98,11 @@ export class WebGpuWorkerProvider implements CompletionProvider {
   private pending = new Map<number, PendingCall>();
   private supportCache: SupportStatus | null = null;
   private loaded = false;
+  /** The running load, which parallel `load()` calls share. */
+  private loading: Promise<void> | null = null;
+  private progressListeners: Array<(progress: LoadProgress) => void> = [];
+  /** Counts `dispose()` calls, so that a load notices one. */
+  private generation = 0;
 
   constructor(options: WebGpuWorkerOptions = {}) {
     this.options = options;
@@ -114,7 +119,25 @@ export class WebGpuWorkerProvider implements CompletionProvider {
 
   async load(onProgress?: (progress: LoadProgress) => void): Promise<void> {
     if (this.loaded) return;
+    if (!this.loading) {
+      this.progressListeners = [];
+      const loading = this.startLoad().finally(() => {
+        if (this.loading === loading) this.loading = null;
+      });
+      this.loading = loading;
+    }
+    if (onProgress) this.progressListeners.push(onProgress);
+    await this.loading;
+  }
+
+  private async startLoad(): Promise<void> {
+    const generation = this.generation;
+    const checkDisposed = () => {
+      if (this.generation !== generation) throw new Error("WebGpuWorkerProvider disposed.");
+    };
+
     const support = await this.isSupported();
+    checkDisposed();
     if (!support.supported) {
       throw new Error(support.reason || "WebGPU is not supported in this browser.");
     }
@@ -132,8 +155,13 @@ export class WebGpuWorkerProvider implements CompletionProvider {
         dtype,
         wasmPaths: this.options.wasmPaths,
       },
-      { onProgress },
+      {
+        onProgress: (progress) => {
+          for (const listener of this.progressListeners) listener(progress);
+        },
+      },
     );
+    checkDisposed();
     this.loaded = true;
   }
 
@@ -195,17 +223,29 @@ export class WebGpuWorkerProvider implements CompletionProvider {
   }
 
   async dispose(): Promise<void> {
+    const { worker, loading } = this;
+    this.generation++;
     this.loaded = false;
-    if (!this.worker) return;
-    try {
-      await this.call("dispose", undefined);
-    } catch {
-      // Ignore worker shutdown errors
+    this.loading = null;
+    if (!worker) return;
+    // During a load the worker would answer only after the whole download
+    if (!loading) {
+      try {
+        await this.call("dispose", undefined);
+      } catch {
+        // Ignore worker shutdown errors
+      }
     }
-    this.worker.terminate();
+    this.closeWorker(worker, new Error("WebGpuWorkerProvider disposed."));
+  }
+
+  private closeWorker(worker: Worker, reason: Error): void {
+    if (this.worker !== worker) return;
+    worker.terminate();
     this.worker = null;
+    this.loaded = false;
     for (const [, entry] of this.pending) {
-      entry.reject(new Error("WebGpuWorkerProvider disposed."));
+      entry.reject(reason);
     }
     this.pending.clear();
   }
@@ -233,12 +273,9 @@ export class WebGpuWorkerProvider implements CompletionProvider {
       else entry.reject(new Error(msg.error));
     };
 
+    // A worker whose script failed never answers again: the next load() has to start a new one
     worker.onerror = (err: ErrorEvent) => {
-      const error = new Error(`WebGPU worker error: ${err.message || "unknown worker failure"}`);
-      for (const [, entry] of this.pending) {
-        entry.reject(error);
-      }
-      this.pending.clear();
+      this.closeWorker(worker, new Error(`WebGPU worker error: ${err.message || "unknown worker failure"}`));
     };
 
     this.worker = worker;
