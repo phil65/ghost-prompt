@@ -133,15 +133,16 @@ export function useGhostPrompt(options: UseGhostPromptOptions): UseGhostPromptRe
   const cursorAtEndRef = useRef(options.cursorAtEnd ?? true);
   cursorAtEndRef.current = options.cursorAtEnd ?? true;
 
-  // Feed value & conversation context updates into store (skipped during IME composition)
+  // Feed value updates into store (skipped during IME composition). The conversation context is read from the
+  // refs and is no dependency: inline arrays are new on every render, which would restart the request each time
   useEffect(() => {
     if (composingRef.current) return;
     store.updateInput(options.value, {
       cursorAtEnd: options.cursorAtEnd ?? true,
-      conversationTail: options.conversationTail,
-      contextHints: options.contextHints,
+      conversationTail: tailRef.current,
+      contextHints: hintsRef.current,
     });
-  }, [store, options.value, options.cursorAtEnd, options.conversationTail, options.contextHints]);
+  }, [store, options.value, options.cursorAtEnd]);
 
   const onCompositionStart = useCallback(() => {
     composingRef.current = true;
