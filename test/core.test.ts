@@ -429,6 +429,36 @@ describe("OpenAICompatibleProvider", () => {
     expect(r2.text).toBe("return a + b;");
     expect(r2.p0).toBeCloseTo(0.9, 3);
   });
+
+  test("reads the logprobs of llama-server and Ollama, so that the confidence filter works", async () => {
+    // Two tokens of a guess with probability 0.01 each, as in llama.cpp's to_json_oaicompat()
+    const choice = (tokens: string[]) => ({
+      choices: [
+        {
+          index: 0,
+          text: tokens.join(""),
+          logprobs: { content: tokens.map((token, id) => ({ id, token, logprob: Math.log(0.01), top_logprobs: [] })) },
+        },
+      ],
+    });
+    const mockFetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+      if (!JSON.parse(String(init?.body)).stream) return Response.json(choice(["xq", "zv"]));
+      const events = [["xq"], ["zv"]].map((tokens) => `data: ${JSON.stringify(choice(tokens))}\n\n`);
+      return new Response(`${events.join("")}data: [DONE]\n\n`, { headers: { "content-type": "text/event-stream" } });
+    }) as typeof fetch;
+
+    for (const stream of [true, false]) {
+      const provider = new OpenAICompatibleProvider({ baseUrl: "http://x", model: "m", stream, fetch: mockFetch });
+      const raw = await provider.complete({ prefix: "can you add", onPartial() {} });
+      expect(raw).toMatchObject({ text: "xqzv", p0: 0.01, geoMeanP: 0.01 });
+
+      const partials: string[] = [];
+      const completer = new PromptCompleter({ provider, history: false });
+      const r = await completer.complete({ prefix: "can you add", onPartial: (p) => partials.push(p.text) });
+      expect(r.text).toBe("");
+      expect(partials).toEqual([]);
+    }
+  });
 });
 
 describe("WebGpuWorkerProvider & presets", () => {
