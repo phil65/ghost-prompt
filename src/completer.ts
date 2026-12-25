@@ -159,6 +159,12 @@ export class PromptCompleter {
     const { staticPrefix, draft } = splitPromptContext(prefix, conversationTail, this.maxContextChars, contextHints);
     const framedPrefix = staticPrefix + draft;
 
+    const clean = (raw: string) => {
+      const text = trimCompletion(raw, { stopCommaAfterWords });
+      // Models often encode a word together with the space before it, which is already there
+      return /[ \t]$/.test(prefix) ? text.trimStart() : text;
+    };
+
     const raw = await this.provider.complete({
       ...request,
       prefix: framedPrefix,
@@ -171,7 +177,7 @@ export class PromptCompleter {
       onPartial: request.onPartial
         ? (partial) => {
             if (signal?.aborted) return;
-            const text = trimCompletion(partial.text, { stopCommaAfterWords });
+            const text = clean(partial.text);
             if (!text) return;
             if (partial.p0 >= minP0 && partial.geoMeanP >= minGeoMeanP * 0.9) {
               request.onPartial?.({ ...partial, text });
@@ -210,7 +216,7 @@ export class PromptCompleter {
     const passed: CompletionCandidate[] = [];
     for (let i = 0; i < rawCandidates.length; i++) {
       const c = rawCandidates[i];
-      const cleaned = trimCompletion(c.text, { stopCommaAfterWords });
+      const cleaned = clean(c.text);
       if (!cleaned || seen.has(cleaned)) continue;
 
       // Primary candidate uses full threshold; secondary branches use a softer p0 floor

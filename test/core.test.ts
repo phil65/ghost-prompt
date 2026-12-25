@@ -222,6 +222,31 @@ describe("PromptCompleter", () => {
     expect(t2.text).toBe("test for this?");
     expect(t2.source).toBe("model");
   });
+
+  test("does not repeat the space at the end of the prefix", async () => {
+    const candidate = (text: string) => ({ text, p0: 0.9, geoMeanP: 0.9, source: "model" as const });
+    const provider = createMockProvider(async (req) => {
+      for (const text of [" ", " add a"]) req.onPartial?.({ text, p0: 0.9, geoMeanP: 0.9, tokensGenerated: 2 });
+      const candidates = [" add a test", "add a test", " explain it"].map(candidate);
+      return { ...candidates[0], candidates, latencyMs: 5 };
+    });
+    const completer = new PromptCompleter({ history: false, provider, turn1Mode: "normal", maxCandidates: 3 });
+    const run = async (prefix: string) => {
+      const partials: string[] = [];
+      const r = await completer.complete({ prefix, onPartial: (p) => partials.push(p.text) });
+      return { partials, text: r.text, candidates: r.candidates?.map((c) => c.text) };
+    };
+    expect(await run("can you ")).toEqual({
+      partials: ["add a"],
+      text: "add a test",
+      candidates: ["add a test", "explain it"],
+    });
+    expect(await run("can you")).toEqual({
+      partials: [" ", " add a"],
+      text: " add a test",
+      candidates: [" add a test", "add a test", " explain it"],
+    });
+  });
 });
 
 describe("GhostPromptStore", () => {
