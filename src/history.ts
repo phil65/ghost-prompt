@@ -37,6 +37,8 @@ export class PromptHistory {
   private readonly minPrefixLength: number;
   private readonly maxPromptLength: number;
   private items: HistoryEntry[] = [];
+  /** Whether the last save failed, so that only `items` has the latest prompts. */
+  private unsaved = false;
 
   constructor(options: PromptHistoryOptions = {}) {
     this.maxItems = options.maxItems ?? 100;
@@ -54,6 +56,8 @@ export class PromptHistory {
     // Skip multi-line pastes (usually logs/code blocks, not reusable prompts)
     if (cleaned.includes("\n")) return;
 
+    // Another tab may have recorded or cleared prompts since
+    if (!this.unsaved) this.hydrate();
     const lower = cleaned.toLowerCase();
     const existing = this.items.find((item) => item.text.toLowerCase() === lower);
     const updated: HistoryEntry = {
@@ -163,8 +167,10 @@ export class PromptHistory {
     if (!this.storageKey || typeof localStorage === "undefined") return;
     try {
       localStorage.setItem(this.storageKey, JSON.stringify(this.items));
+      this.unsaved = false;
     } catch {
       // Ignore storage quota errors
+      this.unsaved = true;
     }
   }
 }

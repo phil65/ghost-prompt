@@ -167,6 +167,59 @@ describe("PromptHistory", () => {
     hist.clear();
     expect(hist.list()).toEqual([]);
   });
+
+  test("prompts of the session stay when localStorage is full", () => {
+    let stored = JSON.stringify(["old stored prompt"]);
+    let full = true;
+    const storage = {
+      getItem: () => stored,
+      setItem: (_key: string, value: string) => {
+        if (full) throw new Error("QuotaExceededError");
+        stored = value;
+      },
+    };
+    Object.defineProperty(globalThis, "localStorage", { configurable: true, value: storage });
+    try {
+      const history = new PromptHistory();
+      history.record("run the tests");
+      history.record("commit and push");
+      expect(history.list()).toEqual(["commit and push", "run the tests", "old stored prompt"]);
+
+      // They are saved as soon as there is room again
+      full = false;
+      history.record("open a pull request");
+      expect(new PromptHistory().list()).toEqual([
+        "open a pull request",
+        "commit and push",
+        "run the tests",
+        "old stored prompt",
+      ]);
+    } finally {
+      Reflect.deleteProperty(globalThis, "localStorage");
+    }
+  });
+
+  test("record() keeps what other tabs have stored and does not restore what they have cleared", () => {
+    const data = new Map<string, string>();
+    const storage = {
+      getItem: (key: string) => data.get(key) ?? null,
+      setItem: (key: string, value: string) => void data.set(key, value),
+    };
+    Object.defineProperty(globalThis, "localStorage", { configurable: true, value: storage });
+    try {
+      const [tab1, tab2] = [new PromptHistory(), new PromptHistory()];
+      tab1.record("prompt from tab one");
+      tab2.record("prompt from tab two");
+      expect(new PromptHistory().list()).toEqual(["prompt from tab two", "prompt from tab one"]);
+
+      tab1.clear();
+      tab2.record("something else");
+      expect(new PromptHistory().list()).toEqual(["something else"]);
+      expect(tab2.list()).toEqual(["something else"]);
+    } finally {
+      Reflect.deleteProperty(globalThis, "localStorage");
+    }
+  });
 });
 
 function createMockProvider(fn: (req: CompletionRequest) => Promise<CompletionResult>): CompletionProvider {
@@ -311,6 +364,127 @@ describe("GhostPromptStore", () => {
     expect(seenPrefixes).toHaveLength(2);
     expect(store.getSnapshot().suggestion).toBe(" test for auth");
 
+    await store.dispose();
+  });
+
+  test("a running stream continues after the text typed or accepted meanwhile", async () => {
+    const run = async (act: (store: GhostPromptStore) => string, texts: string[]) => {
+      let request!: CompletionRequest;
+      let finish!: (result: CompletionResult) => void;
+      const provider = createMockProvider((req) => {
+        request = req;
+        return new Promise((resolve) => (finish = resolve));
+      });
+      const store = new GhostPromptStore({
+        provider,
+        history: false,
+        debounceMs: 0,
+        turn1Mode: "normal",
+        maxCandidates: 3,
+      });
+      await store.loadModel();
+      store.updateInput("can you ");
+      await new Promise((r) => setTimeout(r, 10));
+
+      const shown: string[] = [];
+      request.onPartial?.({ text: "add a", p0: 0.9, geoMeanP: 0.9, tokensGenerated: 2 });
+      store.updateInput(`can you ${act(store)}`);
+      request.onPartial?.({ text: `${texts[0]} unit`, p0: 0.9, geoMeanP: 0.9, tokensGenerated: 3 });
+      shown.push(store.getSnapshot().suggestion);
+      const candidates = texts.map((t) => ({
+        text: `${t} unit test`,
+        p0: 0.9,
+        geoMeanP: 0.9,
+        source: "model" as const,
+      }));
+      finish({ ...candidates[0], candidates, latencyMs: 5 });
+      await new Promise((r) => setTimeout(r, 0));
+      shown.push(...store.getSnapshot().candidates.map((c) => c.text));
+      expect(store.getSnapshot().isGenerating).toBe(false);
+      await store.dispose();
+      return shown;
+    };
+
+    const typeA = () => "a";
+    expect(await run(typeA, ["add a"])).toEqual(["dd a unit", "dd a unit test"]);
+    expect(await run((store) => store.acceptWord(), ["add a"])).toEqual([" a unit", " a unit test"]);
+    // Only candidates that go on from the typed text are left
+    expect(await run(typeA, ["add a", "write a", "ask for a"])).toEqual([
+      "dd a unit",
+      "dd a unit test",
+      "sk for a unit test",
+    ]);
+    expect(await run(typeA, ["write a"])).toEqual(["dd a"]);
+  });
+
+  test("checkSupport() leaves a running or finished load alone", async () => {
+    const provider = createMockProvider(async () => ({
+      text: "add a test",
+      p0: 0.9,
+      geoMeanP: 0.9,
+      source: "model",
+      latencyMs: 5,
+    }));
+    let finish!: () => void;
+    provider.load = () => new Promise((resolve) => (finish = resolve));
+    const store = new GhostPromptStore({ provider, history: false, debounceMs: 0, turn1Mode: "normal" });
+    const states = new Set<string>();
+    store.subscribe(() => states.add(store.getSnapshot().providerState));
+
+    // The load starts while the check runs
+    const checking = store.checkSupport();
+    const loading = store.loadModel();
+    expect(await checking).toBe(true);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(store.getSnapshot().providerState).toBe("loading");
+    states.clear();
+    expect(await store.checkSupport()).toBe(true);
+    expect([...states]).toEqual(["loading"]);
+    finish();
+    expect(await loading).toBe(true);
+
+    states.clear();
+    expect(await store.checkSupport()).toBe(true);
+    expect([...states]).toEqual(["ready"]);
+    store.updateInput("can you ");
+    await new Promise((r) => setTimeout(r, 10));
+    expect(store.getSnapshot().suggestion).toBe("add a test");
+    await store.dispose();
+  });
+
+  test("a load or check of a replaced provider does not change the state of the new one", async () => {
+    const outcomes: Array<(onProgress?: (progress: LoadProgress) => void) => Promise<void>> = [
+      async (onProgress) => onProgress?.({ status: "progress", progress: 50 }),
+      async () => {
+        throw new Error("download failed");
+      },
+    ];
+    for (const outcome of outcomes) {
+      let finish!: () => void;
+      const finished = new Promise<void>((resolve) => (finish = resolve));
+      const first = createMockProvider(async () => ({ text: "", p0: 0, geoMeanP: 0, source: "none", latencyMs: 0 }));
+      first.load = async (onProgress) => {
+        await finished;
+        await outcome(onProgress);
+      };
+      const store = new GhostPromptStore({ provider: first, history: false });
+      const loading = store.loadModel();
+      await new Promise((r) => setTimeout(r, 0));
+      expect(store.getSnapshot().providerState).toBe("loading");
+
+      store.setProvider(createMockProvider(first.complete));
+      const replaced = store.getSnapshot();
+      finish();
+      expect(await loading).toBe(false);
+      expect(store.getSnapshot()).toBe(replaced);
+      await store.dispose();
+    }
+
+    const store = new GhostPromptStore({ provider: createMockProvider(async () => Promise.reject()), history: false });
+    const checking = store.checkSupport();
+    store.setProvider(null);
+    expect(await checking).toBe(false);
+    expect(store.getSnapshot()).toMatchObject({ providerState: "idle", support: null });
     await store.dispose();
   });
 });
