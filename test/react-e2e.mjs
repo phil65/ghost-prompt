@@ -247,7 +247,11 @@ try {
     { backgroundColor: "rgb(7, 8, 9)" },
   ]) {
     await page.evaluate((style) => window.__REACT_E2E__.setLook({ style }), style);
-    assert.deepEqual(await backgrounds(), [Object.values(style)[0], "rgba(0, 0, 0, 0)"]);
+    // React may render after `evaluate` has returned
+    const expected = [Object.values(style)[0], "rgba(0, 0, 0, 0)"];
+    const end = Date.now() + 5000;
+    while (Date.now() < end && String(await backgrounds()) !== String(expected)) await page.waitForTimeout(20);
+    assert.deepEqual(await backgrounds(), expected);
   }
 
   // 10. The ghost text stays at the end of the text when a scrollbar makes the lines shorter
