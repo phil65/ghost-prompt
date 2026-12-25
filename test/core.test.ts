@@ -364,6 +364,41 @@ describe("GhostPromptStore", () => {
     expect(await run(typeA, ["write a"])).toEqual(["dd a"]);
   });
 
+  test("checkSupport() leaves a running or finished load alone", async () => {
+    const provider = createMockProvider(async () => ({
+      text: "add a test",
+      p0: 0.9,
+      geoMeanP: 0.9,
+      source: "model",
+      latencyMs: 5,
+    }));
+    let finish!: () => void;
+    provider.load = () => new Promise((resolve) => (finish = resolve));
+    const store = new GhostPromptStore({ provider, history: false, debounceMs: 0, turn1Mode: "normal" });
+    const states = new Set<string>();
+    store.subscribe(() => states.add(store.getSnapshot().providerState));
+
+    // The load starts while the check runs
+    const checking = store.checkSupport();
+    const loading = store.loadModel();
+    expect(await checking).toBe(true);
+    await new Promise((r) => setTimeout(r, 0));
+    expect(store.getSnapshot().providerState).toBe("loading");
+    states.clear();
+    expect(await store.checkSupport()).toBe(true);
+    expect([...states]).toEqual(["loading"]);
+    finish();
+    expect(await loading).toBe(true);
+
+    states.clear();
+    expect(await store.checkSupport()).toBe(true);
+    expect([...states]).toEqual(["ready"]);
+    store.updateInput("can you ");
+    await new Promise((r) => setTimeout(r, 10));
+    expect(store.getSnapshot().suggestion).toBe("add a test");
+    await store.dispose();
+  });
+
   test("a load or check of a replaced provider does not change the state of the new one", async () => {
     const outcomes: Array<(onProgress?: (progress: LoadProgress) => void) => Promise<void>> = [
       async (onProgress) => onProgress?.({ status: "progress", progress: 50 }),

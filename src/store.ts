@@ -120,17 +120,23 @@ export class GhostPromptStore {
     });
   }
 
-  /** Check whether the configured provider is supported on this device/browser. */
+  /**
+   * Check whether the configured provider is supported on this device/browser.
+   * Leaves `providerState` alone while the model is loading or ready.
+   */
   async checkSupport(): Promise<boolean> {
     if (this.disposed) return false;
     const provider = this.completer.getProvider();
-    this.update({ providerState: "checking", error: null });
+    const before = this.snapshot.providerState;
+    if (before !== "loading" && before !== "ready") {
+      this.update({ providerState: "checking", error: null });
+    }
     const support = await this.completer.isModelSupported();
     if (this.disposed || this.completer.getProvider() !== provider) return false;
-    this.update({
-      support,
-      providerState: support.supported ? "idle" : "unsupported",
-    });
+    // No longer "checking" if a load was already running or has started meanwhile
+    let { providerState } = this.snapshot;
+    if (providerState === "checking") providerState = support.supported ? "idle" : "unsupported";
+    this.update({ support, providerState });
     return support.supported;
   }
 
