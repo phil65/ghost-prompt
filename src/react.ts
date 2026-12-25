@@ -9,6 +9,7 @@ import {
   type ReactElement,
   type TextareaHTMLAttributes,
 } from "react";
+import { insertAtCaret, isCaretAtEnd } from "./caret.js";
 import { GhostPromptStore, type GhostPromptStoreOptions } from "./store.js";
 import type { ConversationTurn, GhostPromptSnapshot } from "./types.js";
 
@@ -23,7 +24,7 @@ export interface UseGhostPromptOptions extends GhostPromptStoreOptions {
   contextHints?: string[];
   /** Changing this key disposes the old store and creates a fresh one. */
   resetKey?: string | number;
-  /** Whether the caret is currently at the end of `value` (default `true`). */
+  /** Whether the caret is currently at the end of `value` (default: read from the element that uses `onKeyDown`). */
   cursorAtEnd?: boolean;
 }
 
@@ -130,18 +131,25 @@ export function useGhostPrompt(options: UseGhostPromptOptions): UseGhostPromptRe
   tailRef.current = options.conversationTail;
   const hintsRef = useRef(options.contextHints);
   hintsRef.current = options.contextHints;
-  const cursorAtEndRef = useRef(options.cursorAtEnd ?? true);
-  cursorAtEndRef.current = options.cursorAtEnd ?? true;
+  const cursorAtEndRef = useRef(options.cursorAtEnd);
+  cursorAtEndRef.current = options.cursorAtEnd;
+  /** The element of the last `onKeyDown`, which comes before the change of the value. */
+  const elementRef = useRef<HTMLTextAreaElement | HTMLInputElement | null>(null);
+  const isCursorAtEnd = useCallback(
+    () => cursorAtEndRef.current ?? (elementRef.current?.isConnected ? isCaretAtEnd(elementRef.current) : true),
+    [],
+  );
 
-  // Feed value & conversation context updates into store (skipped during IME composition)
+  // Feed value updates into store (skipped during IME composition). The conversation context is read from the
+  // refs and is no dependency: inline arrays are new on every render, which would restart the request each time
   useEffect(() => {
     if (composingRef.current) return;
     store.updateInput(options.value, {
-      cursorAtEnd: options.cursorAtEnd ?? true,
-      conversationTail: options.conversationTail,
-      contextHints: options.contextHints,
+      cursorAtEnd: isCursorAtEnd(),
+      conversationTail: tailRef.current,
+      contextHints: hintsRef.current,
     });
-  }, [store, options.value, options.cursorAtEnd, options.conversationTail, options.contextHints]);
+  }, [store, isCursorAtEnd, options.value, options.cursorAtEnd]);
 
   const onCompositionStart = useCallback(() => {
     composingRef.current = true;
@@ -151,11 +159,11 @@ export function useGhostPrompt(options: UseGhostPromptOptions): UseGhostPromptRe
   const onCompositionEnd = useCallback(() => {
     composingRef.current = false;
     store.updateInput(valueRef.current, {
-      cursorAtEnd: cursorAtEndRef.current,
+      cursorAtEnd: isCursorAtEnd(),
       conversationTail: tailRef.current,
       contextHints: hintsRef.current,
     });
-  }, [store]);
+  }, [store, isCursorAtEnd]);
 
   const accept = useCallback(() => {
     const accepted = store.accept();
@@ -169,6 +177,25 @@ export function useGhostPrompt(options: UseGhostPromptOptions): UseGhostPromptRe
     return accepted;
   }, [store]);
 
+  const insertAccepted = useCallback(
+    (element: HTMLTextAreaElement | HTMLInputElement, accepted: string) => {
+      if (!accepted) return;
+      const value = valueRef.current;
+      const before = element.value;
+      if (!insertAtCaret(element, accepted)) {
+        onChangeRef.current(value + accepted);
+      } else if (element.value !== before) {
+        // The insertion itself only calls the `onChange` of the element. `value` may be only a part of its text
+        // (the last line), and `maxlength` may have cut what was accepted
+        onChangeRef.current(value + element.value.slice(before.length));
+      } else {
+        // No room left: the store must not go on with a text that is not there
+        store.dismiss();
+      }
+    },
+    [store],
+  );
+
   const nextCandidate = useCallback(() => store.nextCandidate(), [store]);
   const prevCandidate = useCallback(() => store.prevCandidate(), [store]);
   const dismiss = useCallback(() => store.dismiss(), [store]);
@@ -177,15 +204,20 @@ export function useGhostPrompt(options: UseGhostPromptOptions): UseGhostPromptRe
 
   const onKeyDown = useCallback(
     (event: KeyboardEvent<HTMLTextAreaElement | HTMLInputElement>) => {
+      elementRef.current = event.currentTarget;
       if (composingRef.current || event.nativeEvent?.isComposing) return;
       const snap = store.getSnapshot();
       if (!snap.suggestion) return;
+      if (event.currentTarget.readOnly || !isCaretAtEnd(event.currentTarget)) {
+        dismiss();
+        return;
+      }
       if (event.key === "Tab" && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
         event.preventDefault();
-        accept();
+        insertAccepted(event.currentTarget, store.accept());
       } else if (event.key === "ArrowRight" && (event.altKey || event.ctrlKey) && !event.metaKey) {
         event.preventDefault();
-        acceptWord();
+        insertAccepted(event.currentTarget, store.acceptWord());
       } else if (
         event.altKey &&
         !event.ctrlKey &&
@@ -211,7 +243,7 @@ export function useGhostPrompt(options: UseGhostPromptOptions): UseGhostPromptRe
         dismiss();
       }
     },
-    [store, accept, acceptWord, nextCandidate, prevCandidate, dismiss],
+    [store, insertAccepted, nextCandidate, prevCandidate, dismiss],
   );
 
   return {

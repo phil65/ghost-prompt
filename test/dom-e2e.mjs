@@ -201,12 +201,88 @@ try {
   assert.equal(await ghost.textContent(), "plain the fix");
   assert.equal(await page.evaluate(() => window.__E2E__.calls.length), callsBeforeTypeahead);
 
-  // 9. destroy() unwraps overlay DOM cleanly
+  // 9. The accept keys keep their normal function when the caret or a selection is not at the end
+  for (const keys of [
+    ["Home", "Control+ArrowRight"],
+    ["Control+a", "Tab"],
+    ["ArrowLeft", "ArrowLeft", "Tab"],
+  ]) {
+    await box.fill("");
+    await box.click();
+    await page.keyboard.type("can you ");
+    await page.waitForFunction(() => document.querySelector("[data-ghost-prompt-text]")?.textContent === "add a unit");
+    await page.keyboard.press(keys[0]);
+    assert.equal(await ghost.textContent(), "");
+    for (const key of keys.slice(1)) await page.keyboard.press(key);
+    assert.equal(await box.inputValue(), "can you ");
+  }
+  // ... also when the caret was moved without a key or click
+  await box.fill("");
+  await page.keyboard.type("can you ");
+  await page.waitForFunction(() => document.querySelector("[data-ghost-prompt-text]")?.textContent === "add a unit");
+  await box.evaluate((el) => el.setSelectionRange(0, 0));
+  await page.keyboard.press("Tab");
+  assert.equal(await box.inputValue(), "can you ");
+
+  // 10. An accepted suggestion can be undone, and what was typed before it as well
+  await box.fill("");
+  await page.keyboard.type("can you ");
+  await page.waitForFunction(() => document.querySelector("[data-ghost-prompt-text]")?.textContent === "add a unit");
+  await page.evaluate(() => {
+    window.__E2E__.inputs = 0;
+    window.__E2E__.textarea.addEventListener("input", () => window.__E2E__.inputs++);
+  });
+  await page.keyboard.press("Tab");
+  assert.equal(await box.inputValue(), "can you add a unit");
+  assert.equal(await page.evaluate(() => window.__E2E__.inputs), 1);
+  const undone = [];
+  for (let i = 0; i < 2; i++) {
+    await page.keyboard.press("Control+z");
+    undone.push(await box.inputValue());
+  }
+  assert.equal(undone[0], "can you ");
+  assert.notEqual(undone[1], "can you ");
+
+  // 11. maxlength holds for accepted text
+  await box.fill("");
+  await box.evaluate((el) => (el.maxLength = 12));
+  await page.keyboard.type("can you ");
+  await page.waitForFunction(() => document.querySelector("[data-ghost-prompt-text]")?.textContent === "add a unit");
+  await page.keyboard.press("Tab");
+  assert.equal(await box.inputValue(), "can you add ");
+  await box.fill("");
+  await box.evaluate((el) => (el.maxLength = 8));
+  await page.keyboard.type("can you ");
+  await page.waitForFunction(() => document.querySelector("[data-ghost-prompt-text]")?.textContent === "add a unit");
+  await page.keyboard.press("Tab");
+  await page.waitForTimeout(50);
+  assert.equal(await box.inputValue(), "can you ");
+  assert.equal(await ghost.textContent(), "");
+  await box.evaluate((el) => el.removeAttribute("maxlength"));
+
+  // 12. Nothing is accepted into a read-only textarea
+  await box.fill("");
+  await page.keyboard.type("can you ");
+  await page.waitForFunction(() => document.querySelector("[data-ghost-prompt-text]")?.textContent === "add a unit");
+  await box.evaluate((el) => (el.readOnly = true));
+  await page.keyboard.press("Tab");
+  assert.equal(await box.inputValue(), "can you ");
+  await box.evaluate((el) => (el.readOnly = false));
+
+  // 13. Without execCommand (jsdom, happy-dom) the text is still accepted
+  await page.evaluate(() => (document.execCommand = undefined));
+  await box.fill("");
+  await page.keyboard.type("can you ");
+  await page.waitForFunction(() => document.querySelector("[data-ghost-prompt-text]")?.textContent === "add a unit");
+  await page.keyboard.press("Tab");
+  assert.equal(await box.inputValue(), "can you add a unit");
+
+  // 14. destroy() unwraps overlay DOM cleanly
   await page.evaluate(() => window.__E2E__.attached.destroy());
   assert.equal(await page.locator("[data-ghost-prompt-wrapper]").count(), 0);
   assert.equal(await page.locator("#box").count(), 1);
 
-  console.log("Playwright DOM E2E (9 scenarios): OK");
+  console.log("Playwright DOM E2E (14 scenarios): OK");
 } finally {
   await browser.close();
   server.close();

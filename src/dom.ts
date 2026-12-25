@@ -1,3 +1,4 @@
+import { insertAtCaret, isCaretAtEnd } from "./caret.js";
 import { GhostPromptStore, type GhostPromptStoreOptions } from "./store.js";
 import type { ConversationTurn, GhostPromptSnapshot } from "./types.js";
 
@@ -147,13 +148,10 @@ export function attachGhostPrompt(
 
   let isComposing = false;
 
-  const isCursorAtEnd = () =>
-    textarea.selectionStart === textarea.value.length && textarea.selectionEnd === textarea.value.length;
-
   const notifyInput = () => {
     if (isComposing) return;
     store.updateInput(textarea.value, {
-      cursorAtEnd: isCursorAtEnd(),
+      cursorAtEnd: isCaretAtEnd(textarea),
       conversationTail: options.getConversationTail?.(),
       contextHints: options.getContextHints?.(),
     });
@@ -161,6 +159,12 @@ export function attachGhostPrompt(
 
   const insertAccepted = (text: string) => {
     if (!text) return;
+    const before = textarea.value;
+    if (insertAtCaret(textarea, text)) {
+      // No room left: the store must not go on with a text that is not there
+      if (textarea.value === before) store.dismiss();
+      return;
+    }
     textarea.value += text;
     const end = textarea.value.length;
     textarea.setSelectionRange(end, end);
@@ -191,6 +195,10 @@ export function attachGhostPrompt(
     if (isComposing || event.isComposing) return;
     const snap = store.getSnapshot();
     if (!snap.suggestion) return;
+    if (textarea.readOnly || !isCaretAtEnd(textarea)) {
+      store.dismiss();
+      return;
+    }
 
     if (event.key === "Tab" && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
       event.preventDefault();
@@ -232,7 +240,7 @@ export function attachGhostPrompt(
   };
 
   const onSelection = () => {
-    if (!isCursorAtEnd()) store.dismiss();
+    if (!isCaretAtEnd(textarea)) store.dismiss();
   };
 
   const onBlur = () => {
@@ -251,6 +259,7 @@ export function attachGhostPrompt(
   textarea.addEventListener("keydown", onKeyDown);
   textarea.addEventListener("scroll", onScroll);
   textarea.addEventListener("click", onSelection);
+  textarea.addEventListener("keyup", onSelection);
   textarea.addEventListener("blur", onBlur);
 
   let resizeObserver: ResizeObserver | null = null;
@@ -277,6 +286,7 @@ export function attachGhostPrompt(
       textarea.removeEventListener("keydown", onKeyDown);
       textarea.removeEventListener("scroll", onScroll);
       textarea.removeEventListener("click", onSelection);
+      textarea.removeEventListener("keyup", onSelection);
       textarea.removeEventListener("blur", onBlur);
 
       textarea.style.background = prevBg;
