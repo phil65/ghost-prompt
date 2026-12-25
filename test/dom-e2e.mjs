@@ -224,12 +224,48 @@ try {
   await page.keyboard.press("Tab");
   assert.equal(await box.inputValue(), "can you ");
 
-  // 10. destroy() unwraps overlay DOM cleanly
+  // 10. An accepted suggestion can be undone, and what was typed before it as well
+  await box.fill("");
+  await page.keyboard.type("can you ");
+  await page.waitForFunction(() => document.querySelector("[data-ghost-prompt-text]")?.textContent === "add a unit");
+  await page.evaluate(() => {
+    window.__E2E__.inputs = 0;
+    window.__E2E__.textarea.addEventListener("input", () => window.__E2E__.inputs++);
+  });
+  await page.keyboard.press("Tab");
+  assert.equal(await box.inputValue(), "can you add a unit");
+  assert.equal(await page.evaluate(() => window.__E2E__.inputs), 1);
+  const undone = [];
+  for (let i = 0; i < 2; i++) {
+    await page.keyboard.press("Control+z");
+    undone.push(await box.inputValue());
+  }
+  assert.equal(undone[0], "can you ");
+  assert.notEqual(undone[1], "can you ");
+
+  // 11. maxlength holds for accepted text
+  await box.fill("");
+  await box.evaluate((el) => (el.maxLength = 12));
+  await page.keyboard.type("can you ");
+  await page.waitForFunction(() => document.querySelector("[data-ghost-prompt-text]")?.textContent === "add a unit");
+  await page.keyboard.press("Tab");
+  assert.equal(await box.inputValue(), "can you add ");
+  await box.fill("");
+  await box.evaluate((el) => (el.maxLength = 8));
+  await page.keyboard.type("can you ");
+  await page.waitForFunction(() => document.querySelector("[data-ghost-prompt-text]")?.textContent === "add a unit");
+  await page.keyboard.press("Tab");
+  await page.waitForTimeout(50);
+  assert.equal(await box.inputValue(), "can you ");
+  assert.equal(await ghost.textContent(), "");
+  await box.evaluate((el) => el.removeAttribute("maxlength"));
+
+  // 12. destroy() unwraps overlay DOM cleanly
   await page.evaluate(() => window.__E2E__.attached.destroy());
   assert.equal(await page.locator("[data-ghost-prompt-wrapper]").count(), 0);
   assert.equal(await page.locator("#box").count(), 1);
 
-  console.log("Playwright DOM E2E (10 scenarios): OK");
+  console.log("Playwright DOM E2E (12 scenarios): OK");
 } finally {
   await browser.close();
   server.close();

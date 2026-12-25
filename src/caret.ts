@@ -5,3 +5,13 @@ export function isCaretAtEnd(element: HTMLTextAreaElement | HTMLInputElement): b
   if (selectionStart === null) return true;
   return selectionStart === value.length && selectionEnd === value.length;
 }
+
+/**
+ * Inserts `text` at the caret of the focused element like typed text: it can be undone, respects `maxlength` and
+ * fires an `input` event. Returns `false` if the browser cannot do that.
+ */
+export function insertAtCaret(element: HTMLTextAreaElement | HTMLInputElement, text: string): boolean {
+  const root = element.getRootNode() as Document | ShadowRoot;
+  // Deprecated, but nothing else keeps the undo history, which an assignment to `value` discards
+  return root.activeElement === element && element.ownerDocument.execCommand("insertText", false, text);
+}

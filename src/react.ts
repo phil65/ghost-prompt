@@ -9,7 +9,7 @@ import {
   type ReactElement,
   type TextareaHTMLAttributes,
 } from "react";
-import { isCaretAtEnd } from "./caret.js";
+import { insertAtCaret, isCaretAtEnd } from "./caret.js";
 import { GhostPromptStore, type GhostPromptStoreOptions } from "./store.js";
 import type { ConversationTurn, GhostPromptSnapshot } from "./types.js";
 
@@ -177,6 +177,23 @@ export function useGhostPrompt(options: UseGhostPromptOptions): UseGhostPromptRe
     return accepted;
   }, [store]);
 
+  const insertAccepted = useCallback(
+    (element: HTMLTextAreaElement | HTMLInputElement, accepted: string) => {
+      if (!accepted) return;
+      const before = element.value;
+      if (!insertAtCaret(element, accepted)) {
+        onChangeRef.current(valueRef.current + accepted);
+      } else if (element.value !== before) {
+        // The insertion itself only calls the `onChange` of the element
+        onChangeRef.current(element.value);
+      } else {
+        // No room left: the store must not go on with a text that is not there
+        store.dismiss();
+      }
+    },
+    [store],
+  );
+
   const nextCandidate = useCallback(() => store.nextCandidate(), [store]);
   const prevCandidate = useCallback(() => store.prevCandidate(), [store]);
   const dismiss = useCallback(() => store.dismiss(), [store]);
@@ -195,10 +212,10 @@ export function useGhostPrompt(options: UseGhostPromptOptions): UseGhostPromptRe
       }
       if (event.key === "Tab" && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
         event.preventDefault();
-        accept();
+        insertAccepted(event.currentTarget, store.accept());
       } else if (event.key === "ArrowRight" && (event.altKey || event.ctrlKey) && !event.metaKey) {
         event.preventDefault();
-        acceptWord();
+        insertAccepted(event.currentTarget, store.acceptWord());
       } else if (
         event.altKey &&
         !event.ctrlKey &&
@@ -224,7 +241,7 @@ export function useGhostPrompt(options: UseGhostPromptOptions): UseGhostPromptRe
         dismiss();
       }
     },
-    [store, accept, acceptWord, nextCandidate, prevCandidate, dismiss],
+    [store, insertAccepted, nextCandidate, prevCandidate, dismiss],
   );
 
   return {

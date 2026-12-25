@@ -180,7 +180,24 @@ try {
   assert.equal(await box.inputValue(), "can you ");
   assert.equal(await page.evaluate(() => window.__REACT_E2E__.calls.length), callsBefore);
 
-  console.log("Playwright React E2E (4 scenarios): OK");
+  // 5. An accepted suggestion can be undone, and what was typed before it as well
+  await box.fill("");
+  await page.keyboard.type("can you ");
+  await waitForSuggestion("add a unit");
+  await page.keyboard.press("Alt+ArrowRight");
+  assert.equal(await box.inputValue(), "can you add");
+  await waitForSuggestion(" a unit");
+  await page.keyboard.press("Tab");
+  assert.equal(await box.inputValue(), "can you add a unit");
+  const undone = [];
+  for (let i = 0; i < 3; i++) {
+    await page.keyboard.press("Control+z");
+    undone.push(await box.inputValue());
+  }
+  assert.equal(undone[1], "can you ", undone.join("|"));
+  assert.notEqual(undone[2], "can you ");
+
+  console.log("Playwright React E2E (5 scenarios): OK");
 } finally {
   await browser.close();
   server.close();

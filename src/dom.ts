@@ -1,4 +1,4 @@
-import { isCaretAtEnd } from "./caret.js";
+import { insertAtCaret, isCaretAtEnd } from "./caret.js";
 import { GhostPromptStore, type GhostPromptStoreOptions } from "./store.js";
 import type { ConversationTurn, GhostPromptSnapshot } from "./types.js";
 
@@ -159,6 +159,12 @@ export function attachGhostPrompt(
 
   const insertAccepted = (text: string) => {
     if (!text) return;
+    const before = textarea.value;
+    if (insertAtCaret(textarea, text)) {
+      // No room left: the store must not go on with a text that is not there
+      if (textarea.value === before) store.dismiss();
+      return;
+    }
     textarea.value += text;
     const end = textarea.value.length;
     textarea.setSelectionRange(end, end);
