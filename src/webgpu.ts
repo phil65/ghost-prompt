@@ -57,7 +57,8 @@ export type WorkerInboundMessage =
         streamPartials: boolean;
       };
     }
-  | { id: number; type: "cancel" }
+  /** Cancels the completion with the id `targetId`, or without it the running one. */
+  | { id: number; type: "cancel"; targetId?: number }
   | { id: number; type: "clearCache"; payload: { modelId: string } }
   | { id: number; type: "dispose" };
 
@@ -178,9 +179,10 @@ export class WebGpuWorkerProvider implements CompletionProvider {
       throw new Error("WebGpuWorkerProvider is not loaded. Call load() first.");
     }
 
+    const id = this.nextId++;
     const onAbort = () => {
       if (this.worker) {
-        const msg: WorkerInboundMessage = { id: this.nextId++, type: "cancel" };
+        const msg: WorkerInboundMessage = { id: this.nextId++, type: "cancel", targetId: id };
         this.worker.postMessage(msg);
       }
     };
@@ -199,6 +201,7 @@ export class WebGpuWorkerProvider implements CompletionProvider {
           streamPartials: Boolean(request.onPartial),
         },
         { onPartial: request.onPartial },
+        id,
       )) as CompletionResult;
 
       if (request.signal?.aborted) {
@@ -289,9 +292,9 @@ export class WebGpuWorkerProvider implements CompletionProvider {
       onProgress?: (progress: LoadProgress) => void;
       onPartial?: (partial: CompletionPartial) => void;
     } = {},
+    id = this.nextId++,
   ): Promise<unknown> {
     const worker = this.ensureWorker();
-    const id = this.nextId++;
     return new Promise((resolve, reject) => {
       this.pending.set(id, { resolve, reject, ...callbacks });
       worker.postMessage(payload === undefined ? { id, type } : { id, type, payload });
