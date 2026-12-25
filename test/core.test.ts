@@ -459,6 +459,37 @@ describe("OpenAICompatibleProvider", () => {
       expect(partials).toEqual([]);
     }
   });
+
+  test("an error event inside an SSE stream rejects the completion and closes the stream", async () => {
+    const chunk = { choices: [{ text: "add a" }], content: "add a" };
+    for (const mode of ["completions", "infill"] as const) {
+      for (const [error, message] of [
+        [{ code: 500, message: "Context size has been exceeded.", type: "server_error" }, /^Context size/],
+        ["model runner has stopped", /^model runner/],
+        [{ code: 500 }, /reported an error/],
+      ] as const) {
+        let cancelled = false;
+        const body = new ReadableStream<Uint8Array>({
+          start(ctrl) {
+            for (const event of [chunk, { error }]) {
+              ctrl.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`));
+            }
+          },
+          cancel() {
+            cancelled = true;
+          },
+        });
+        const mockFetch = (async () =>
+          new Response(body, { headers: { "content-type": "text/event-stream" } })) as unknown as typeof fetch;
+        const provider = new OpenAICompatibleProvider({ baseUrl: "http://x", model: "m", mode, fetch: mockFetch });
+        const partials: string[] = [];
+        const result = provider.complete({ prefix: "can you ", onPartial: (p) => partials.push(p.text) });
+        await expect(result).rejects.toThrow(message);
+        expect(partials).toEqual(["add a"]);
+        expect(cancelled).toBe(true);
+      }
+    }
+  });
 });
 
 describe("WebGpuWorkerProvider & presets", () => {

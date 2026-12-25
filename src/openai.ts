@@ -44,6 +44,11 @@ interface OpenAICompletionResponse {
   choices?: OpenAICompletionChoice[];
 }
 
+/** Sent instead of a chunk when the server fails after the stream has started. */
+interface SseError {
+  error?: { message?: string } | string | null;
+}
+
 interface LlamaInfillResponse {
   content?: string;
   stop?: boolean;
@@ -128,11 +133,17 @@ async function consumeSseStream(
         const payload = line.slice(5).trim();
         if (!payload || payload === "[DONE]") continue;
 
-        let parsed: OpenAICompletionResponse & LlamaInfillResponse;
+        let parsed: OpenAICompletionResponse & LlamaInfillResponse & SseError;
         try {
           parsed = JSON.parse(payload);
         } catch {
           continue;
+        }
+
+        if (parsed.error) {
+          void reader.cancel().catch(() => {});
+          const message = typeof parsed.error === "string" ? parsed.error : parsed.error.message;
+          throw new Error(message || "The server reported an error during the stream.");
         }
 
         if (mode === "infill") {
