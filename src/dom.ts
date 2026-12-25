@@ -1,4 +1,5 @@
 import { insertAtCaret, isCaretAtEnd } from "./caret.js";
+import { syncOverlayScroll } from "./overlay.js";
 import { GhostPromptStore, type GhostPromptStoreOptions } from "./store.js";
 import type { ConversationTurn, GhostPromptSnapshot } from "./types.js";
 
@@ -43,9 +44,6 @@ const MIRRORED_STYLES = [
   "wordSpacing",
   "tabSize",
   "paddingTop",
-  "paddingRight",
-  "paddingBottom",
-  "paddingLeft",
   "borderTopWidth",
   "borderRightWidth",
   "borderBottomWidth",
@@ -137,8 +135,7 @@ export function attachGhostPrompt(
     backdrop.style.top = `${textarea.offsetTop}px`;
     backdrop.style.width = `${exact ? rect.width : offsetWidth}px`;
     backdrop.style.height = `${exact ? rect.height : offsetHeight}px`;
-    backdrop.scrollTop = textarea.scrollTop;
-    backdrop.scrollLeft = textarea.scrollLeft;
+    syncOverlayScroll(textarea, backdrop);
   };
 
   const renderOverlay = () => {

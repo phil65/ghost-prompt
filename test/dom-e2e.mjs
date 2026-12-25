@@ -116,7 +116,11 @@ if (!chromePath) {
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
 const port = server.address().port;
 
-const browser = await chromium.launch({ executablePath: chromePath, headless: true });
+const browser = await chromium.launch({
+  executablePath: chromePath,
+  headless: true,
+  ignoreDefaultArgs: ["--hide-scrollbars"],
+});
 try {
   const page = await browser.newPage();
   page.on("pageerror", (err) => {
@@ -344,7 +348,28 @@ try {
   });
   assert.deepEqual(inFront, { background: "rgb(255, 255, 255)", overlayOnTop: true });
 
-  console.log("Playwright DOM E2E (16 scenarios): OK");
+  // 17. The ghost text stays at the end of the text when a scrollbar makes the lines shorter
+  for (const style of ["width: 300px", "width: 300px; padding: 3px 20px 9px 30px; border: 5px solid"]) {
+    await attachStyled(style, `${"one two three four five six seven ".repeat(12)}can you `);
+    const scroll = await page.evaluate(() => {
+      const { textarea } = window.__E2E__;
+      const overlay = document.querySelector("[data-ghost-prompt-backdrop]");
+      document.querySelector("[data-ghost-prompt-text]").textContent = "";
+      const lineWidth = (el) => {
+        const { paddingLeft, paddingRight } = getComputedStyle(el);
+        return el.clientWidth - Number.parseFloat(paddingLeft) - Number.parseFloat(paddingRight);
+      };
+      return {
+        bar: textarea.offsetWidth - textarea.clientWidth - 2 * textarea.clientLeft,
+        overlay: [lineWidth(overlay), overlay.scrollHeight],
+        textarea: [lineWidth(textarea), textarea.scrollHeight],
+      };
+    });
+    assert.ok(scroll.bar > 0, "this browser has no classic scrollbars");
+    assert.deepEqual(scroll.overlay, scroll.textarea, style);
+  }
+
+  console.log("Playwright DOM E2E (17 scenarios): OK");
 } finally {
   await browser.close();
   server.close();

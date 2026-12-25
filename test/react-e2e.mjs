@@ -126,7 +126,11 @@ const server = http.createServer((req, res) => {
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
 const port = server.address().port;
 
-const browser = await chromium.launch({ executablePath: chromePath, headless: true });
+const browser = await chromium.launch({
+  executablePath: chromePath,
+  headless: true,
+  ignoreDefaultArgs: ["--hide-scrollbars"],
+});
 try {
   const page = await browser.newPage();
   page.setDefaultTimeout(5000);
@@ -245,9 +249,29 @@ try {
     await page.evaluate((style) => window.__REACT_E2E__.setLook({ style }), style);
     assert.deepEqual(await backgrounds(), [Object.values(style)[0], "rgba(0, 0, 0, 0)"]);
   }
-  await page.evaluate(() => window.__REACT_E2E__.setLook({}));
 
-  console.log("Playwright React E2E (9 scenarios): OK");
+  // 10. The ghost text stays at the end of the text when a scrollbar makes the lines shorter
+  await page.evaluate(() => {
+    const { setLook, setValue } = window.__REACT_E2E__;
+    setLook({ style: { width: 300, height: 90 } });
+    setValue("one two three four five six seven ".repeat(12));
+  });
+  await page.waitForFunction(() => document.querySelector("textarea").scrollHeight > 200);
+  const scroll = await box.evaluate((el) => {
+    const lineWidth = (e) => {
+      const { paddingLeft, paddingRight } = getComputedStyle(e);
+      return e.clientWidth - Number.parseFloat(paddingLeft) - Number.parseFloat(paddingRight);
+    };
+    return {
+      bar: el.offsetWidth - el.clientWidth - 2 * el.clientLeft,
+      overlay: [lineWidth(el.previousElementSibling), el.previousElementSibling.scrollHeight],
+      textarea: [lineWidth(el), el.scrollHeight],
+    };
+  });
+  assert.ok(scroll.bar > 0, "this browser has no classic scrollbars");
+  assert.deepEqual(scroll.overlay, scroll.textarea);
+
+  console.log("Playwright React E2E (10 scenarios): OK");
 } finally {
   await browser.close();
   server.close();
