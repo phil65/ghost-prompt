@@ -363,6 +363,42 @@ describe("GhostPromptStore", () => {
     ]);
     expect(await run(typeA, ["write a"])).toEqual(["dd a"]);
   });
+
+  test("a load or check of a replaced provider does not change the state of the new one", async () => {
+    const outcomes: Array<(onProgress?: (progress: LoadProgress) => void) => Promise<void>> = [
+      async (onProgress) => onProgress?.({ status: "progress", progress: 50 }),
+      async () => {
+        throw new Error("download failed");
+      },
+    ];
+    for (const outcome of outcomes) {
+      let finish!: () => void;
+      const finished = new Promise<void>((resolve) => (finish = resolve));
+      const first = createMockProvider(async () => ({ text: "", p0: 0, geoMeanP: 0, source: "none", latencyMs: 0 }));
+      first.load = async (onProgress) => {
+        await finished;
+        await outcome(onProgress);
+      };
+      const store = new GhostPromptStore({ provider: first, history: false });
+      const loading = store.loadModel();
+      await new Promise((r) => setTimeout(r, 0));
+      expect(store.getSnapshot().providerState).toBe("loading");
+
+      store.setProvider(createMockProvider(first.complete));
+      const replaced = store.getSnapshot();
+      finish();
+      expect(await loading).toBe(false);
+      expect(store.getSnapshot()).toBe(replaced);
+      await store.dispose();
+    }
+
+    const store = new GhostPromptStore({ provider: createMockProvider(async () => Promise.reject()), history: false });
+    const checking = store.checkSupport();
+    store.setProvider(null);
+    expect(await checking).toBe(false);
+    expect(store.getSnapshot()).toMatchObject({ providerState: "idle", support: null });
+    await store.dispose();
+  });
 });
 
 describe("OpenAICompatibleProvider", () => {

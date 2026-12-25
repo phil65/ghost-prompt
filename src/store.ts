@@ -123,9 +123,10 @@ export class GhostPromptStore {
   /** Check whether the configured provider is supported on this device/browser. */
   async checkSupport(): Promise<boolean> {
     if (this.disposed) return false;
+    const provider = this.completer.getProvider();
     this.update({ providerState: "checking", error: null });
     const support = await this.completer.isModelSupported();
-    if (this.disposed) return false;
+    if (this.disposed || this.completer.getProvider() !== provider) return false;
     this.update({
       support,
       providerState: support.supported ? "idle" : "unsupported",
@@ -133,11 +134,16 @@ export class GhostPromptStore {
     return support.supported;
   }
 
-  /** Explicitly opt in and load/download the configured model provider. */
+  /**
+   * Explicitly opt in and load/download the configured model provider.
+   * Resolves to `false` if `setProvider()` replaces it meanwhile.
+   */
   async loadModel(): Promise<boolean> {
     if (this.disposed) return false;
+    const provider = this.completer.getProvider();
+    const isCurrent = () => !this.disposed && this.completer.getProvider() === provider;
     const support = this.snapshot.support ?? (await this.completer.isModelSupported());
-    if (this.disposed) return false;
+    if (!isCurrent()) return false;
     if (!support.supported) {
       this.update({ support, providerState: "unsupported" });
       return false;
@@ -146,16 +152,16 @@ export class GhostPromptStore {
     this.update({ support, providerState: "loading", error: null, loadProgress: null });
     try {
       await this.completer.loadModel((loadProgress) => {
-        if (!this.disposed) this.update({ loadProgress });
+        if (isCurrent()) this.update({ loadProgress });
       });
-      if (this.disposed) return false;
+      if (!isCurrent()) return false;
       this.update({
         providerState: "ready",
         loadProgress: { status: "ready", progress: 100 },
       });
       return true;
     } catch (err) {
-      if (!this.disposed) {
+      if (isCurrent()) {
         this.update({
           providerState: "error",
           error: err instanceof Error ? err.message : String(err),
