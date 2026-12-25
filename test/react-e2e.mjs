@@ -155,7 +155,32 @@ try {
   await page.keyboard.type("comm");
   await waitForSuggestion("it and push");
 
-  console.log("Playwright React E2E (2 scenarios): OK");
+  // 3. The accept keys keep their normal function when the caret or a selection is not at the end
+  for (const keys of [
+    ["Home", "Control+ArrowRight"],
+    ["Control+a", "Tab"],
+    ["ArrowLeft", "ArrowLeft", "Tab"],
+  ]) {
+    await box.fill("");
+    await box.click();
+    await page.keyboard.type("can you ");
+    await waitForSuggestion("add a unit");
+    for (const key of keys) await page.keyboard.press(key);
+    await waitForSuggestion("");
+    assert.equal(await box.inputValue(), "can you ");
+  }
+
+  // 4. Typing before the end asks for no suggestion
+  await box.fill("n you ");
+  await box.click();
+  await page.keyboard.press("Home");
+  const callsBefore = await page.evaluate(() => window.__REACT_E2E__.calls.length);
+  await page.keyboard.type("ca");
+  await page.waitForTimeout(150);
+  assert.equal(await box.inputValue(), "can you ");
+  assert.equal(await page.evaluate(() => window.__REACT_E2E__.calls.length), callsBefore);
+
+  console.log("Playwright React E2E (4 scenarios): OK");
 } finally {
   await browser.close();
   server.close();

@@ -201,12 +201,35 @@ try {
   assert.equal(await ghost.textContent(), "plain the fix");
   assert.equal(await page.evaluate(() => window.__E2E__.calls.length), callsBeforeTypeahead);
 
-  // 9. destroy() unwraps overlay DOM cleanly
+  // 9. The accept keys keep their normal function when the caret or a selection is not at the end
+  for (const keys of [
+    ["Home", "Control+ArrowRight"],
+    ["Control+a", "Tab"],
+    ["ArrowLeft", "ArrowLeft", "Tab"],
+  ]) {
+    await box.fill("");
+    await box.click();
+    await page.keyboard.type("can you ");
+    await page.waitForFunction(() => document.querySelector("[data-ghost-prompt-text]")?.textContent === "add a unit");
+    await page.keyboard.press(keys[0]);
+    assert.equal(await ghost.textContent(), "");
+    for (const key of keys.slice(1)) await page.keyboard.press(key);
+    assert.equal(await box.inputValue(), "can you ");
+  }
+  // ... also when the caret was moved without a key or click
+  await box.fill("");
+  await page.keyboard.type("can you ");
+  await page.waitForFunction(() => document.querySelector("[data-ghost-prompt-text]")?.textContent === "add a unit");
+  await box.evaluate((el) => el.setSelectionRange(0, 0));
+  await page.keyboard.press("Tab");
+  assert.equal(await box.inputValue(), "can you ");
+
+  // 10. destroy() unwraps overlay DOM cleanly
   await page.evaluate(() => window.__E2E__.attached.destroy());
   assert.equal(await page.locator("[data-ghost-prompt-wrapper]").count(), 0);
   assert.equal(await page.locator("#box").count(), 1);
 
-  console.log("Playwright DOM E2E (9 scenarios): OK");
+  console.log("Playwright DOM E2E (10 scenarios): OK");
 } finally {
   await browser.close();
   server.close();
