@@ -158,6 +158,11 @@ export function createGhostPromptExtension(options: GhostPromptExtensionOptions 
             return;
           }
 
+          if (viewUpdate.state.readOnly) {
+            store.dismiss();
+            return;
+          }
+
           const compositionEnded = this.wasComposing && !composing;
           this.wasComposing = false;
 
@@ -187,7 +192,7 @@ export function createGhostPromptExtension(options: GhostPromptExtensionOptions 
   );
 
   const acceptFull = (view: EditorView): boolean => {
-    if (view.composing) return false;
+    if (view.composing || view.state.readOnly) return false;
     if (!store.getSnapshot().suggestion) return false;
     const accepted = store.accept();
     if (!accepted) return false;
@@ -201,7 +206,7 @@ export function createGhostPromptExtension(options: GhostPromptExtensionOptions 
   };
 
   const acceptNextWord = (view: EditorView): boolean => {
-    if (view.composing) return false;
+    if (view.composing || view.state.readOnly) return false;
     if (!store.getSnapshot().suggestion) return false;
     const accepted = store.acceptWord();
     if (!accepted) return false;

@@ -195,7 +195,7 @@ export function attachGhostPrompt(
     if (isComposing || event.isComposing) return;
     const snap = store.getSnapshot();
     if (!snap.suggestion) return;
-    if (!isCaretAtEnd(textarea)) {
+    if (textarea.readOnly || !isCaretAtEnd(textarea)) {
       store.dismiss();
       return;
     }

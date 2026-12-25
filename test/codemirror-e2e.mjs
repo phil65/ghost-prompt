@@ -36,7 +36,7 @@ const bundlePath = join(workDir, "bundle.mjs");
 writeFileSync(
   entryPath,
   `
-import { EditorState } from "${join(rootDir, "node_modules/@codemirror/state/dist/index.js")}";
+import { Compartment, EditorState } from "${join(rootDir, "node_modules/@codemirror/state/dist/index.js")}";
 import { EditorView } from "${join(rootDir, "node_modules/@codemirror/view/dist/index.js")}";
 import { createGhostPromptExtension } from "${join(rootDir, "dist/codemirror.js")}";
 
@@ -80,15 +80,17 @@ const handle = createGhostPromptExtension({
 
 await handle.loadModel();
 
+const readOnly = new Compartment();
 const view = new EditorView({
   state: EditorState.create({
     doc: "",
-    extensions: [handle.extension],
+    extensions: [readOnly.of([]), handle.extension],
   }),
   parent: document.getElementById("editor"),
 });
 
-window.__CM_E2E__ = { view, handle, calls };
+const setReadOnly = (on) => view.dispatch({ effects: readOnly.reconfigure(EditorState.readOnly.of(on)) });
+window.__CM_E2E__ = { view, handle, calls, setReadOnly };
 `,
 );
 
@@ -189,13 +191,32 @@ try {
   await page.waitForFunction(() => document.querySelector(".cm-ghost-prompt")?.textContent === "plain the fix");
   assert.equal(await page.evaluate(() => window.__CM_E2E__.calls.length), callsBeforeSwitch);
 
-  // 8. Clean destroy
+  // 8. A read-only editor shows and accepts no suggestion, and asks for none
+  await page.evaluate(() => {
+    const { view } = window.__CM_E2E__;
+    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: "" } });
+  });
+  await cmContent.click();
+  await page.keyboard.type("can you ");
+  await page.waitForFunction(() => document.querySelector(".cm-ghost-prompt")?.textContent === "add a unit");
+  await page.evaluate(() => window.__CM_E2E__.setReadOnly(true));
+  await page.waitForFunction(() => document.querySelector(".cm-ghost-prompt") === null);
+  const callsBeforeReadOnly = await page.evaluate(() => window.__CM_E2E__.calls.length);
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("End");
+  await page.waitForTimeout(100);
+  assert.equal(await page.evaluate(() => window.__CM_E2E__.calls.length), callsBeforeReadOnly);
+  await page.keyboard.press("Alt+ArrowRight");
+  await page.keyboard.press("Tab");
+  assert.equal(await page.evaluate(() => window.__CM_E2E__.view.state.doc.toString()), "can you ");
+
+  // 9. Clean destroy
   await page.evaluate(async () => {
     window.__CM_E2E__.view.destroy();
     await window.__CM_E2E__.handle.destroy();
   });
 
-  console.log("Playwright CodeMirror 6 E2E (8 scenarios): OK");
+  console.log("Playwright CodeMirror 6 E2E (9 scenarios): OK");
 } finally {
   await browser.close();
   server.close();

@@ -197,7 +197,15 @@ try {
   assert.equal(undone[1], "can you ", undone.join("|"));
   assert.notEqual(undone[2], "can you ");
 
-  console.log("Playwright React E2E (5 scenarios): OK");
+  // 6. Nothing is accepted into a read-only textarea
+  await box.fill("");
+  await page.keyboard.type("can you ");
+  await waitForSuggestion("add a unit");
+  await box.evaluate((el) => (el.readOnly = true));
+  await page.keyboard.press("Tab");
+  assert.equal(await box.inputValue(), "can you ");
+
+  console.log("Playwright React E2E (6 scenarios): OK");
 } finally {
   await browser.close();
   server.close();

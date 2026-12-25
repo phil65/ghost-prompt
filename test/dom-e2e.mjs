@@ -260,12 +260,21 @@ try {
   assert.equal(await ghost.textContent(), "");
   await box.evaluate((el) => el.removeAttribute("maxlength"));
 
-  // 12. destroy() unwraps overlay DOM cleanly
+  // 12. Nothing is accepted into a read-only textarea
+  await box.fill("");
+  await page.keyboard.type("can you ");
+  await page.waitForFunction(() => document.querySelector("[data-ghost-prompt-text]")?.textContent === "add a unit");
+  await box.evaluate((el) => (el.readOnly = true));
+  await page.keyboard.press("Tab");
+  assert.equal(await box.inputValue(), "can you ");
+  await box.evaluate((el) => (el.readOnly = false));
+
+  // 13. destroy() unwraps overlay DOM cleanly
   await page.evaluate(() => window.__E2E__.attached.destroy());
   assert.equal(await page.locator("[data-ghost-prompt-wrapper]").count(), 0);
   assert.equal(await page.locator("#box").count(), 1);
 
-  console.log("Playwright DOM E2E (12 scenarios): OK");
+  console.log("Playwright DOM E2E (13 scenarios): OK");
 } finally {
   await browser.close();
   server.close();

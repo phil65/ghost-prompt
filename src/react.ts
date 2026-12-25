@@ -206,7 +206,7 @@ export function useGhostPrompt(options: UseGhostPromptOptions): UseGhostPromptRe
       if (composingRef.current || event.nativeEvent?.isComposing) return;
       const snap = store.getSnapshot();
       if (!snap.suggestion) return;
-      if (!isCaretAtEnd(event.currentTarget)) {
+      if (event.currentTarget.readOnly || !isCaretAtEnd(event.currentTarget)) {
         dismiss();
         return;
       }
