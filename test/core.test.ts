@@ -538,6 +538,79 @@ describe("WebGpuWorkerProvider & presets", () => {
       Object.defineProperty(globalThis, "navigator", { configurable: true, value: prevNav });
     }
   });
+
+  test("shares a running load, survives dispose() during a load and replaces a failed worker", async () => {
+    // Answers "init" only when the test says so, and everything else at once
+    class ManualWorker {
+      onmessage: ((e: { data: WorkerOutboundMessage }) => void) | null = null;
+      onerror: ((e: { message: string }) => void) | null = null;
+      terminated = false;
+      readonly inits: number[] = [];
+      postMessage(msg: { id: number; type: string }) {
+        if (msg.type === "init") this.inits.push(msg.id);
+        else queueMicrotask(() => this.answer(msg.id));
+      }
+      answer(id: number) {
+        if (!this.terminated) this.onmessage?.({ data: { id, ok: true, result: { text: "hi" } } });
+      }
+      progress(progress: number) {
+        this.onmessage?.({
+          data: { id: this.inits[0], event: "progress", progress: { status: "progress", progress } },
+        });
+      }
+      terminate() {
+        this.terminated = true;
+      }
+    }
+    const workers: ManualWorker[] = [];
+    const provider = new WebGpuWorkerProvider({
+      createWorker: () => {
+        workers.push(new ManualWorker());
+        return workers.at(-1) as unknown as Worker;
+      },
+    });
+    provider.isSupported = async () => ({ supported: true });
+    const tick = () => new Promise((r) => setTimeout(r, 0));
+
+    // A failed worker does not block the retry
+    const failed = provider.load();
+    await tick();
+    workers[0].onerror?.({ message: "404" });
+    await expect(failed).rejects.toThrow("404");
+    expect(workers[0].terminated).toBe(true);
+
+    // dispose() during a load ends it at once, before and after the worker is started
+    for (const started of [true, false]) {
+      const disposed = provider.load();
+      if (started) await tick();
+      const reason = disposed.catch((err: Error) => err.message);
+      await provider.dispose();
+      expect(await reason).toContain("disposed");
+    }
+    expect(workers.map((w) => w.terminated)).toEqual([true, true]);
+    await expect(provider.complete({ prefix: "can you " })).rejects.toThrow("not loaded");
+
+    // Parallel loads send one "init", and all of them see the progress
+    const progress: string[] = [];
+    const loads = ["a", "b"].map((name) => provider.load((p) => progress.push(`${name} ${p.progress}`)));
+    await tick();
+    expect(workers).toHaveLength(3);
+    expect(workers[2].inits).toHaveLength(1);
+    workers[2].progress(50);
+    expect(progress).toEqual(["a 50", "b 50"]);
+    workers[2].answer(workers[2].inits[0]);
+    await Promise.all(loads);
+    expect((await provider.complete({ prefix: "can you " })).text).toBe("hi");
+
+    // An uncaught error in a worker with a loaded model ends only what was running
+    const running = provider.complete({ prefix: "can you " });
+    workers[2].onerror?.({ message: "uncaught" });
+    await expect(running).rejects.toThrow("uncaught");
+    expect((await provider.complete({ prefix: "can you " })).text).toBe("hi");
+    expect(workers).toHaveLength(3);
+    await provider.dispose();
+    expect(workers[2].terminated).toBe(true);
+  });
 });
 
 describe("model catalog & HF discovery", () => {

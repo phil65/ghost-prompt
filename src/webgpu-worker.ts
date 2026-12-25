@@ -841,19 +841,25 @@ async function handleComplete(
 }
 
 let queue: Promise<void> = Promise.resolve();
+/** The completion that waits for its turn in `queue`; `null` after a cancel. A newer one replaces it. */
+let waitingId: number | null = null;
+/** The completion that runs. */
+let runningId: number | null = null;
 
 workerSelf.onmessage = (event: MessageEvent<WorkerInboundMessage>) => {
   const msg = event.data;
   if (!msg) return;
 
   if (msg.type === "cancel") {
-    if (activeStop) activeStop.interrupt();
+    if (msg.targetId !== undefined && msg.targetId === waitingId) waitingId = null;
+    if (msg.targetId === undefined || msg.targetId === runningId) activeStop?.interrupt();
     workerSelf.postMessage({ id: msg.id, ok: true, result: { cancelled: true } });
     return;
   }
 
-  if (msg.type === "complete" && activeStop) {
-    activeStop.interrupt();
+  if (msg.type === "complete") {
+    activeStop?.interrupt();
+    waitingId = msg.id;
   }
 
   queue = queue.then(async () => {
@@ -865,7 +871,17 @@ workerSelf.onmessage = (event: MessageEvent<WorkerInboundMessage>) => {
         const snap = await ensureStaticSnapshot(msg.payload.staticPrefix);
         result = { prewarmed: Boolean(snap), tokens: snap?.tokenIds.length ?? 0 };
       } else if (msg.type === "complete") {
-        result = await handleComplete(msg.id, msg.payload);
+        if (waitingId === msg.id) {
+          waitingId = null;
+          runningId = msg.id;
+          try {
+            result = await handleComplete(msg.id, msg.payload);
+          } finally {
+            runningId = null;
+          }
+        } else {
+          result = { text: "", p0: 0, geoMeanP: 0, source: "none", latencyMs: 0, aborted: true };
+        }
       } else if (msg.type === "clearCache") {
         if (typeof caches !== "undefined") {
           const cache = await caches.open("transformers-cache");
