@@ -212,6 +212,8 @@ function summarizeSteps(
   if (healTail && decoded.startsWith(healTail)) {
     decoded = decoded.slice(healTail.length);
   }
+  // A character of several tokens that is not complete yet
+  decoded = decoded.replace(/\uFFFD+$/, "");
 
   // Skip an initial healed token if it only reproduced `healTail` without adding any new characters
   let scoringSteps = emitted;
