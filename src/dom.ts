@@ -50,7 +50,6 @@ const MIRRORED_STYLES = [
   "borderRightWidth",
   "borderBottomWidth",
   "borderLeftWidth",
-  "boxSizing",
 ] as const;
 
 /**
@@ -79,13 +78,16 @@ export function attachGhostPrompt(
   wrapper.dataset.ghostPromptWrapper = "true";
   wrapper.style.position = "relative";
   wrapper.style.display = "inline-grid";
-  wrapper.style.width = textarea.style.width || "100%";
+  // A percentage stays on the textarea and refers to the wrapper, so it must not apply twice
+  const inlineWidth = textarea.style.width;
+  wrapper.style.width = !inlineWidth || inlineWidth.includes("%") ? "100%" : inlineWidth;
 
   const backdrop = doc.createElement("div");
   backdrop.dataset.ghostPromptBackdrop = "true";
   backdrop.setAttribute("aria-hidden", "true");
   backdrop.style.position = "absolute";
-  backdrop.style.inset = "0";
+  backdrop.style.margin = "0";
+  backdrop.style.boxSizing = "border-box";
   backdrop.style.pointerEvents = "none";
   backdrop.style.overflow = "hidden";
   backdrop.style.whiteSpace = "pre-wrap";
@@ -129,6 +131,15 @@ export function attachGhostPrompt(
     for (const prop of MIRRORED_STYLES) {
       backdrop.style[prop] = cs[prop];
     }
+    // The textarea may be smaller than the wrapper or have a margin. Its offset size is rounded, the exact one
+    // from the client rect is only usable without a transform
+    const { offsetWidth, offsetHeight } = textarea;
+    const rect = textarea.getBoundingClientRect();
+    const exact = Math.abs(rect.width - offsetWidth) < 1 && Math.abs(rect.height - offsetHeight) < 1;
+    backdrop.style.left = `${textarea.offsetLeft}px`;
+    backdrop.style.top = `${textarea.offsetTop}px`;
+    backdrop.style.width = `${exact ? rect.width : offsetWidth}px`;
+    backdrop.style.height = `${exact ? rect.height : offsetHeight}px`;
     backdrop.scrollTop = textarea.scrollTop;
     backdrop.scrollLeft = textarea.scrollLeft;
   };
@@ -142,8 +153,7 @@ export function attachGhostPrompt(
     }
     prefixSpan.textContent = textarea.value;
     ghostSpan.textContent = snap.suggestion;
-    backdrop.scrollTop = textarea.scrollTop;
-    backdrop.scrollLeft = textarea.scrollLeft;
+    syncStyles();
   };
 
   let isComposing = false;

@@ -78,7 +78,7 @@ const TEST_HTML = `<!doctype html>
     });
 
     await attached.loadModel();
-    window.__E2E__ = { attached, calls, textarea };
+    window.__E2E__ = { attached, calls, textarea, attachGhostPrompt, mockProvider };
   </script>
 </body>
 </html>`;
@@ -282,7 +282,56 @@ try {
   assert.equal(await page.locator("[data-ghost-prompt-wrapper]").count(), 0);
   assert.equal(await page.locator("#box").count(), 1);
 
-  console.log("Playwright DOM E2E (14 scenarios): OK");
+  // 15. The overlay covers the textarea, whatever sets its width and margin, and attaching keeps the size
+  /** Replaces the page's textarea by one with `style` that shows a suggestion for `value`. */
+  const attachStyled = async (style, value = "can you ") => {
+    await page.evaluate(
+      async ([style, value]) => {
+        window.__E2E__.attached.destroy();
+        const host = document.getElementById("host");
+        host.innerHTML = `<textarea id="box"></textarea>`;
+        const textarea = host.firstElementChild;
+        textarea.style.cssText = style;
+        const { attachGhostPrompt, mockProvider } = window.__E2E__;
+        window.__E2E__.sizeBefore = textarea.getBoundingClientRect().toJSON();
+        const attached = attachGhostPrompt(textarea, {
+          provider: mockProvider,
+          history: { storageKey: null },
+          debounceMs: 0,
+          wordBoundaryDebounceMs: 0,
+          turn1Mode: "normal",
+        });
+        Object.assign(window.__E2E__, { attached, textarea });
+        await attached.loadModel();
+        textarea.value = value;
+        textarea.dispatchEvent(new Event("input", { bubbles: true }));
+      },
+      [style, value],
+    );
+    await page.waitForFunction(() => document.querySelector("[data-ghost-prompt-text]")?.textContent === "add a unit");
+  };
+  const layout = () =>
+    page.evaluate(() => {
+      const { textarea, sizeBefore } = window.__E2E__;
+      const rect = (el) => {
+        const { x, y, width, height } = el.getBoundingClientRect();
+        return [x, y, width, height].map(Math.round);
+      };
+      const before = [sizeBefore.width, sizeBefore.height].map(Math.round);
+      return {
+        before,
+        textarea: rect(textarea),
+        overlay: rect(document.querySelector("[data-ghost-prompt-backdrop]")),
+      };
+    });
+  for (const style of ["", "width: 300px", "width: 50%", "margin: 30px", "width: 50%; box-sizing: border-box"]) {
+    await attachStyled(style);
+    const { before, textarea, overlay } = await layout();
+    assert.deepEqual(overlay, textarea, style);
+    assert.deepEqual(textarea.slice(2), before, style);
+  }
+
+  console.log("Playwright DOM E2E (15 scenarios): OK");
 } finally {
   await browser.close();
   server.close();
