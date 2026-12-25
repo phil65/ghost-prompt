@@ -331,7 +331,20 @@ try {
     assert.deepEqual(textarea.slice(2), before, style);
   }
 
-  console.log("Playwright DOM E2E (15 scenarios): OK");
+  // 16. The ghost text is drawn over the background of the textarea, which stays as it is
+  await attachStyled("background: rgb(255, 255, 255); color: rgb(0, 0, 0)");
+  const inFront = await page.evaluate(() => {
+    const { textarea } = window.__E2E__;
+    const overlay = document.querySelector("[data-ghost-prompt-backdrop]");
+    overlay.style.pointerEvents = "auto";
+    const { x, y } = textarea.getBoundingClientRect();
+    const top = document.elementFromPoint(x + 5, y + 5);
+    overlay.style.pointerEvents = "none";
+    return { background: getComputedStyle(textarea).backgroundColor, overlayOnTop: overlay.contains(top) };
+  });
+  assert.deepEqual(inFront, { background: "rgb(255, 255, 255)", overlayOnTop: true });
+
+  console.log("Playwright DOM E2E (16 scenarios): OK");
 } finally {
   await browser.close();
   server.close();

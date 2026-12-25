@@ -60,6 +60,7 @@ const mockProvider = {
 function ChatComposer({ messages }) {
   const [value, setValue] = useState("");
   const [lastLineOnly, setLastLineOnly] = useState(false);
+  const [look, setLook] = useState({});
   const provider = useMemo(() => mockProvider, []);
   const start = lastLineOnly ? value.lastIndexOf("\\n") + 1 : 0;
   const ghost = useGhostPrompt({
@@ -73,8 +74,9 @@ function ChatComposer({ messages }) {
     conversationTail: messages.slice(-2),
     contextHints: ["src/auth.ts"],
   });
-  Object.assign(window.__REACT_E2E__, { ghost, setValue, setLastLineOnly });
+  Object.assign(window.__REACT_E2E__, { ghost, setValue, setLastLineOnly, setLook });
   return createElement(GhostTextarea, {
+    ...look,
     value,
     onChange: setValue,
     suggestion: ghost.suggestion,
@@ -230,7 +232,22 @@ try {
   await page.keyboard.press("Tab");
   assert.equal(await box.inputValue(), "can you ");
 
-  console.log("Playwright React E2E (8 scenarios): OK");
+  await box.evaluate((el) => (el.readOnly = false));
+
+  // 9. A background is drawn behind the ghost text, also after it has changed
+  const backgrounds = () =>
+    box.evaluate((el) => [el.previousElementSibling, el].map((e) => getComputedStyle(e).backgroundColor));
+  for (const style of [
+    { background: "rgb(1, 2, 3)" },
+    { backgroundColor: "rgb(4, 5, 6)" },
+    { backgroundColor: "rgb(7, 8, 9)" },
+  ]) {
+    await page.evaluate((style) => window.__REACT_E2E__.setLook({ style }), style);
+    assert.deepEqual(await backgrounds(), [Object.values(style)[0], "rgba(0, 0, 0, 0)"]);
+  }
+  await page.evaluate(() => window.__REACT_E2E__.setLook({}));
+
+  console.log("Playwright React E2E (9 scenarios): OK");
 } finally {
   await browser.close();
   server.close();

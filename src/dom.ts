@@ -97,7 +97,8 @@ export function attachGhostPrompt(
   backdrop.style.borderColor = "transparent";
   backdrop.style.background = "transparent";
   backdrop.style.color = "transparent";
-  backdrop.style.zIndex = "1";
+  // Above the textarea, which can so keep its background
+  backdrop.style.zIndex = "2";
 
   const prefixSpan = doc.createElement("span");
   prefixSpan.style.color = "transparent";
@@ -110,7 +111,6 @@ export function attachGhostPrompt(
 
   backdrop.append(prefixSpan, ghostSpan);
 
-  const prevBg = textarea.style.background;
   const prevPos = textarea.style.position;
   const prevZ = textarea.style.zIndex;
 
@@ -120,10 +120,7 @@ export function attachGhostPrompt(
   }
 
   textarea.style.position = "relative";
-  textarea.style.zIndex = "2";
-  if (!textarea.style.background || textarea.style.background === "transparent") {
-    textarea.style.background = "transparent";
-  }
+  textarea.style.zIndex = "1";
 
   const syncStyles = () => {
     const cs = doc.defaultView?.getComputedStyle(textarea);
@@ -299,7 +296,6 @@ export function attachGhostPrompt(
       textarea.removeEventListener("keyup", onSelection);
       textarea.removeEventListener("blur", onBlur);
 
-      textarea.style.background = prevBg;
       textarea.style.position = prevPos;
       textarea.style.zIndex = prevZ;
 

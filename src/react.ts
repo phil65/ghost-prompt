@@ -335,7 +335,6 @@ export function GhostTextarea(props: GhostTextareaProps): ReactElement {
           inset: 0,
           pointerEvents: "none",
           overflow: "hidden",
-          background: "transparent",
           borderColor: "transparent",
           color: "transparent",
           zIndex: 1,
@@ -353,7 +352,11 @@ export function GhostTextarea(props: GhostTextareaProps): ReactElement {
         ...style,
         position: "relative",
         zIndex: 2,
+        // The overlay below shows the background of `style` and `className`. The longhands are named as well, or
+        // a changed `style.backgroundColor` would come through on the next render
         background: "transparent",
+        backgroundColor: "transparent",
+        backgroundImage: "none",
       },
       onChange: (e: { target: { value: string } }) => onChange(e.target.value),
       onScroll: (e: Parameters<NonNullable<TextareaHTMLAttributes<HTMLTextAreaElement>["onScroll"]>>[0]) => {
