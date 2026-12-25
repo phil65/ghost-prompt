@@ -414,15 +414,12 @@ export class GhostPromptStore {
         onPartial: (partial) => {
           if (this.disposed || seq !== this.requestSeq || controller.signal.aborted) return;
           if (partial.text) {
-            const partialCandidate: CompletionCandidate = {
-              text: partial.text,
-              p0: partial.p0,
-              geoMeanP: partial.geoMeanP,
-              source: "model",
-            };
+            const { text, p0, geoMeanP } = partial;
+            const candidates = this.continueTyping(value, [{ text, p0, geoMeanP, source: "model" }]);
+            if (candidates.length === 0) return;
             this.update({
-              suggestion: partial.text,
-              candidates: [partialCandidate],
+              suggestion: candidates[0].text,
+              candidates,
               activeIndex: 0,
               source: "model",
             });
@@ -432,7 +429,8 @@ export class GhostPromptStore {
 
       if (this.disposed || seq !== this.requestSeq || controller.signal.aborted) return;
 
-      const candidates =
+      const candidates = this.continueTyping(
+        value,
         result.candidates && result.candidates.length > 0
           ? result.candidates
           : result.text
@@ -444,7 +442,8 @@ export class GhostPromptStore {
                   source: result.source === "history" ? ("history" as const) : ("model" as const),
                 },
               ]
-            : [];
+            : [],
+      );
 
       this.update({
         suggestion: candidates[0]?.text ?? "",
@@ -465,6 +464,12 @@ export class GhostPromptStore {
         this.activeAbort = null;
       }
     }
+  }
+
+  /** The candidates for `value`, without what the user has typed or accepted since that request started. */
+  private continueTyping(value: string, candidates: CompletionCandidate[]): CompletionCandidate[] {
+    if (this.lastValue === value) return candidates;
+    return selectTypeaheadCandidates(this.lastValue, value, candidates, 0)?.candidates ?? [];
   }
 
   private cancelPending(): void {

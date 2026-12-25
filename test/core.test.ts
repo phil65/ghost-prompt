@@ -313,6 +313,56 @@ describe("GhostPromptStore", () => {
 
     await store.dispose();
   });
+
+  test("a running stream continues after the text typed or accepted meanwhile", async () => {
+    const run = async (act: (store: GhostPromptStore) => string, texts: string[]) => {
+      let request!: CompletionRequest;
+      let finish!: (result: CompletionResult) => void;
+      const provider = createMockProvider((req) => {
+        request = req;
+        return new Promise((resolve) => (finish = resolve));
+      });
+      const store = new GhostPromptStore({
+        provider,
+        history: false,
+        debounceMs: 0,
+        turn1Mode: "normal",
+        maxCandidates: 3,
+      });
+      await store.loadModel();
+      store.updateInput("can you ");
+      await new Promise((r) => setTimeout(r, 10));
+
+      const shown: string[] = [];
+      request.onPartial?.({ text: "add a", p0: 0.9, geoMeanP: 0.9, tokensGenerated: 2 });
+      store.updateInput(`can you ${act(store)}`);
+      request.onPartial?.({ text: `${texts[0]} unit`, p0: 0.9, geoMeanP: 0.9, tokensGenerated: 3 });
+      shown.push(store.getSnapshot().suggestion);
+      const candidates = texts.map((t) => ({
+        text: `${t} unit test`,
+        p0: 0.9,
+        geoMeanP: 0.9,
+        source: "model" as const,
+      }));
+      finish({ ...candidates[0], candidates, latencyMs: 5 });
+      await new Promise((r) => setTimeout(r, 0));
+      shown.push(...store.getSnapshot().candidates.map((c) => c.text));
+      expect(store.getSnapshot().isGenerating).toBe(false);
+      await store.dispose();
+      return shown;
+    };
+
+    const typeA = () => "a";
+    expect(await run(typeA, ["add a"])).toEqual(["dd a unit", "dd a unit test"]);
+    expect(await run((store) => store.acceptWord(), ["add a"])).toEqual([" a unit", " a unit test"]);
+    // Only candidates that go on from the typed text are left
+    expect(await run(typeA, ["add a", "write a", "ask for a"])).toEqual([
+      "dd a unit",
+      "dd a unit test",
+      "sk for a unit test",
+    ]);
+    expect(await run(typeA, ["write a"])).toEqual(["dd a"]);
+  });
 });
 
 describe("OpenAICompatibleProvider", () => {
