@@ -1,4 +1,5 @@
 import { insertAtCaret, isCaretAtEnd } from "./caret.js";
+import { syncOverlayScroll } from "./overlay.js";
 import { GhostPromptStore, type GhostPromptStoreOptions } from "./store.js";
 import type { ConversationTurn, GhostPromptSnapshot } from "./types.js";
 
@@ -43,15 +44,24 @@ const MIRRORED_STYLES = [
   "wordSpacing",
   "tabSize",
   "paddingTop",
-  "paddingRight",
-  "paddingBottom",
-  "paddingLeft",
   "borderTopWidth",
   "borderRightWidth",
   "borderBottomWidth",
   "borderLeftWidth",
-  "boxSizing",
 ] as const;
+
+/** Runs `move`, which puts `textarea` elsewhere in the document, so that it does not lose focus and scroll position. */
+function keepingFocus(textarea: HTMLTextAreaElement, move: () => void): void {
+  const focused = textarea.matches(":focus");
+  const { selectionStart, selectionEnd, selectionDirection, scrollTop, scrollLeft } = textarea;
+  move();
+  if (focused) {
+    textarea.focus({ preventScroll: true });
+    textarea.setSelectionRange(selectionStart, selectionEnd, selectionDirection);
+  }
+  textarea.scrollTop = scrollTop;
+  textarea.scrollLeft = scrollLeft;
+}
 
 /**
  * Attaches inline ghost-text autocompletion to any native `<textarea>` element.
@@ -79,13 +89,16 @@ export function attachGhostPrompt(
   wrapper.dataset.ghostPromptWrapper = "true";
   wrapper.style.position = "relative";
   wrapper.style.display = "inline-grid";
-  wrapper.style.width = textarea.style.width || "100%";
+  // A percentage stays on the textarea and refers to the wrapper, so it must not apply twice
+  const inlineWidth = textarea.style.width;
+  wrapper.style.width = !inlineWidth || inlineWidth.includes("%") ? "100%" : inlineWidth;
 
   const backdrop = doc.createElement("div");
   backdrop.dataset.ghostPromptBackdrop = "true";
   backdrop.setAttribute("aria-hidden", "true");
   backdrop.style.position = "absolute";
-  backdrop.style.inset = "0";
+  backdrop.style.margin = "0";
+  backdrop.style.boxSizing = "border-box";
   backdrop.style.pointerEvents = "none";
   backdrop.style.overflow = "hidden";
   backdrop.style.whiteSpace = "pre-wrap";
@@ -95,7 +108,8 @@ export function attachGhostPrompt(
   backdrop.style.borderColor = "transparent";
   backdrop.style.background = "transparent";
   backdrop.style.color = "transparent";
-  backdrop.style.zIndex = "1";
+  // Above the textarea, which can so keep its background
+  backdrop.style.zIndex = "2";
 
   const prefixSpan = doc.createElement("span");
   prefixSpan.style.color = "transparent";
@@ -108,20 +122,18 @@ export function attachGhostPrompt(
 
   backdrop.append(prefixSpan, ghostSpan);
 
-  const prevBg = textarea.style.background;
   const prevPos = textarea.style.position;
   const prevZ = textarea.style.zIndex;
 
   if (parent) {
-    parent.insertBefore(wrapper, textarea);
-    wrapper.append(backdrop, textarea);
+    keepingFocus(textarea, () => {
+      parent.insertBefore(wrapper, textarea);
+      wrapper.append(backdrop, textarea);
+    });
   }
 
   textarea.style.position = "relative";
-  textarea.style.zIndex = "2";
-  if (!textarea.style.background || textarea.style.background === "transparent") {
-    textarea.style.background = "transparent";
-  }
+  textarea.style.zIndex = "1";
 
   const syncStyles = () => {
     const cs = doc.defaultView?.getComputedStyle(textarea);
@@ -129,8 +141,16 @@ export function attachGhostPrompt(
     for (const prop of MIRRORED_STYLES) {
       backdrop.style[prop] = cs[prop];
     }
-    backdrop.scrollTop = textarea.scrollTop;
-    backdrop.scrollLeft = textarea.scrollLeft;
+    // The textarea may be smaller than the wrapper or have a margin. Its offset size is rounded, the exact one
+    // from the client rect is only usable without a transform
+    const { offsetWidth, offsetHeight } = textarea;
+    const rect = textarea.getBoundingClientRect();
+    const exact = Math.abs(rect.width - offsetWidth) < 1 && Math.abs(rect.height - offsetHeight) < 1;
+    backdrop.style.left = `${textarea.offsetLeft}px`;
+    backdrop.style.top = `${textarea.offsetTop}px`;
+    backdrop.style.width = `${exact ? rect.width : offsetWidth}px`;
+    backdrop.style.height = `${exact ? rect.height : offsetHeight}px`;
+    syncOverlayScroll(textarea, backdrop);
   };
 
   const renderOverlay = () => {
@@ -142,8 +162,7 @@ export function attachGhostPrompt(
     }
     prefixSpan.textContent = textarea.value;
     ghostSpan.textContent = snap.suggestion;
-    backdrop.scrollTop = textarea.scrollTop;
-    backdrop.scrollLeft = textarea.scrollLeft;
+    syncStyles();
   };
 
   let isComposing = false;
@@ -289,12 +308,12 @@ export function attachGhostPrompt(
       textarea.removeEventListener("keyup", onSelection);
       textarea.removeEventListener("blur", onBlur);
 
-      textarea.style.background = prevBg;
       textarea.style.position = prevPos;
       textarea.style.zIndex = prevZ;
 
-      if (wrapper.parentElement) {
-        wrapper.parentElement.insertBefore(textarea, wrapper);
+      const outer = wrapper.parentElement;
+      if (outer) {
+        keepingFocus(textarea, () => outer.insertBefore(textarea, wrapper));
         wrapper.remove();
       }
       if (ownsStore) {

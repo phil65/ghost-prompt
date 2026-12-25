@@ -463,6 +463,7 @@ export class GhostPromptStore {
         activeIndex: 0,
         source: candidates[0]?.source ?? "none",
         isGenerating: false,
+        error: null,
         lastLatencyMs: result.latencyMs,
       });
     } catch (err) {

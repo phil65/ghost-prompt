@@ -60,6 +60,7 @@ const mockProvider = {
 function ChatComposer({ messages }) {
   const [value, setValue] = useState("");
   const [lastLineOnly, setLastLineOnly] = useState(false);
+  const [look, setLook] = useState({});
   const provider = useMemo(() => mockProvider, []);
   const start = lastLineOnly ? value.lastIndexOf("\\n") + 1 : 0;
   const ghost = useGhostPrompt({
@@ -73,8 +74,9 @@ function ChatComposer({ messages }) {
     conversationTail: messages.slice(-2),
     contextHints: ["src/auth.ts"],
   });
-  Object.assign(window.__REACT_E2E__, { ghost, setValue, setLastLineOnly });
+  Object.assign(window.__REACT_E2E__, { ghost, setValue, setLastLineOnly, setLook });
   return createElement(GhostTextarea, {
+    ...look,
     value,
     onChange: setValue,
     suggestion: ghost.suggestion,
@@ -124,7 +126,11 @@ const server = http.createServer((req, res) => {
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
 const port = server.address().port;
 
-const browser = await chromium.launch({ executablePath: chromePath, headless: true });
+const browser = await chromium.launch({
+  executablePath: chromePath,
+  headless: true,
+  ignoreDefaultArgs: ["--hide-scrollbars"],
+});
 try {
   const page = await browser.newPage();
   page.setDefaultTimeout(5000);
@@ -230,7 +236,42 @@ try {
   await page.keyboard.press("Tab");
   assert.equal(await box.inputValue(), "can you ");
 
-  console.log("Playwright React E2E (8 scenarios): OK");
+  await box.evaluate((el) => (el.readOnly = false));
+
+  // 9. A background is drawn behind the ghost text, also after it has changed
+  const backgrounds = () =>
+    box.evaluate((el) => [el.previousElementSibling, el].map((e) => getComputedStyle(e).backgroundColor));
+  for (const style of [
+    { background: "rgb(1, 2, 3)" },
+    { backgroundColor: "rgb(4, 5, 6)" },
+    { backgroundColor: "rgb(7, 8, 9)" },
+  ]) {
+    await page.evaluate((style) => window.__REACT_E2E__.setLook({ style }), style);
+    assert.deepEqual(await backgrounds(), [Object.values(style)[0], "rgba(0, 0, 0, 0)"]);
+  }
+
+  // 10. The ghost text stays at the end of the text when a scrollbar makes the lines shorter
+  await page.evaluate(() => {
+    const { setLook, setValue } = window.__REACT_E2E__;
+    setLook({ style: { width: 300, height: 90 } });
+    setValue("one two three four five six seven ".repeat(12));
+  });
+  await page.waitForFunction(() => document.querySelector("textarea").scrollHeight > 200);
+  const scroll = await box.evaluate((el) => {
+    const lineWidth = (e) => {
+      const { paddingLeft, paddingRight } = getComputedStyle(e);
+      return e.clientWidth - Number.parseFloat(paddingLeft) - Number.parseFloat(paddingRight);
+    };
+    return {
+      bar: el.offsetWidth - el.clientWidth - 2 * el.clientLeft,
+      overlay: [lineWidth(el.previousElementSibling), el.previousElementSibling.scrollHeight],
+      textarea: [lineWidth(el), el.scrollHeight],
+    };
+  });
+  assert.ok(scroll.bar > 0, "this browser has no classic scrollbars");
+  assert.deepEqual(scroll.overlay, scroll.textarea);
+
+  console.log("Playwright React E2E (10 scenarios): OK");
 } finally {
   await browser.close();
   server.close();

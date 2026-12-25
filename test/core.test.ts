@@ -477,6 +477,25 @@ describe("GhostPromptStore", () => {
     await store.dispose();
   });
 
+  test("a completion that succeeds clears the error of an earlier one", async () => {
+    let fails = true;
+    const provider = createMockProvider(async () => {
+      if (fails) throw new Error("HTTP 503 from server");
+      return { text: "add a test", p0: 0.9, geoMeanP: 0.9, source: "model", latencyMs: 5 };
+    });
+    const store = new GhostPromptStore({ provider, history: false, debounceMs: 0, turn1Mode: "normal" });
+    await store.loadModel();
+    store.updateInput("can you");
+    await new Promise((r) => setTimeout(r, 10));
+    expect(store.getSnapshot().error).toBe("HTTP 503 from server");
+
+    fails = false;
+    store.updateInput("can you ");
+    await new Promise((r) => setTimeout(r, 10));
+    expect(store.getSnapshot()).toMatchObject({ suggestion: "add a test", error: null });
+    await store.dispose();
+  });
+
   test("a load or check of a replaced provider does not change the state of the new one", async () => {
     const outcomes: Array<(onProgress?: (progress: LoadProgress) => void) => Promise<void>> = [
       async (onProgress) => onProgress?.({ status: "progress", progress: 50 }),

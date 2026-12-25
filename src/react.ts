@@ -2,6 +2,7 @@ import {
   createElement,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useSyncExternalStore,
   type CSSProperties,
@@ -10,6 +11,7 @@ import {
   type TextareaHTMLAttributes,
 } from "react";
 import { insertAtCaret, isCaretAtEnd } from "./caret.js";
+import { syncOverlayScroll } from "./overlay.js";
 import { GhostPromptStore, type GhostPromptStoreOptions } from "./store.js";
 import type { ConversationTurn, GhostPromptSnapshot } from "./types.js";
 
@@ -276,6 +278,9 @@ export interface GhostTextareaProps extends Omit<TextareaHTMLAttributes<HTMLText
   containerStyle?: CSSProperties;
 }
 
+/** React 18 warns about `useLayoutEffect` when it renders on a server. */
+const useIsomorphicLayoutEffect = typeof document === "undefined" ? useEffect : useLayoutEffect;
+
 /**
  * Lightweight controlled `<textarea>` with a synchronized inline ghost-text overlay.
  * Pair with `useGhostPrompt()` for `suggestion` and `onKeyDown`.
@@ -294,6 +299,11 @@ export function GhostTextarea(props: GhostTextareaProps): ReactElement {
   } = props;
 
   const backdropRef = useRef<HTMLDivElement | null>(null);
+
+  useIsomorphicLayoutEffect(() => {
+    const textarea = backdropRef.current?.nextElementSibling;
+    if (textarea) syncOverlayScroll(textarea as HTMLTextAreaElement, backdropRef.current!);
+  });
 
   const sharedTypography: CSSProperties = {
     fontFamily: "inherit",
@@ -335,7 +345,6 @@ export function GhostTextarea(props: GhostTextareaProps): ReactElement {
           inset: 0,
           pointerEvents: "none",
           overflow: "hidden",
-          background: "transparent",
           borderColor: "transparent",
           color: "transparent",
           zIndex: 1,
@@ -353,7 +362,11 @@ export function GhostTextarea(props: GhostTextareaProps): ReactElement {
         ...style,
         position: "relative",
         zIndex: 2,
+        // The overlay below shows the background of `style` and `className`. The longhands are named as well, or
+        // a changed `style.backgroundColor` would come through on the next render
         background: "transparent",
+        backgroundColor: "transparent",
+        backgroundImage: "none",
       },
       onChange: (e: { target: { value: string } }) => onChange(e.target.value),
       onScroll: (e: Parameters<NonNullable<TextareaHTMLAttributes<HTMLTextAreaElement>["onScroll"]>>[0]) => {
