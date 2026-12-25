@@ -247,6 +247,10 @@ export class WebGpuWorkerProvider implements CompletionProvider {
     worker.terminate();
     this.worker = null;
     this.loaded = false;
+    this.rejectPending(reason);
+  }
+
+  private rejectPending(reason: Error): void {
     for (const [, entry] of this.pending) {
       entry.reject(reason);
     }
@@ -276,9 +280,15 @@ export class WebGpuWorkerProvider implements CompletionProvider {
       else entry.reject(new Error(msg.error));
     };
 
-    // A worker whose script failed never answers again: the next load() has to start a new one
     worker.onerror = (err: ErrorEvent) => {
-      this.closeWorker(worker, new Error(`WebGPU worker error: ${err.message || "unknown worker failure"}`));
+      const reason = new Error(`WebGPU worker error: ${err.message || "unknown worker failure"}`);
+      if (this.loaded) {
+        // An uncaught error does not end a worker: it keeps its model and answers the next call
+        this.rejectPending(reason);
+      } else {
+        // A worker whose script failed never answers: the next load() has to start a new one
+        this.closeWorker(worker, reason);
+      }
     };
 
     this.worker = worker;

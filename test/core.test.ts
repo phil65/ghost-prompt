@@ -583,9 +583,9 @@ describe("WebGpuWorkerProvider & presets", () => {
     for (const started of [true, false]) {
       const disposed = provider.load();
       if (started) await tick();
-      const rejected = expect(disposed).rejects.toThrow("disposed");
+      const reason = disposed.catch((err: Error) => err.message);
       await provider.dispose();
-      await rejected;
+      expect(await reason).toContain("disposed");
     }
     expect(workers.map((w) => w.terminated)).toEqual([true, true]);
     await expect(provider.complete({ prefix: "can you " })).rejects.toThrow("not loaded");
@@ -601,6 +601,13 @@ describe("WebGpuWorkerProvider & presets", () => {
     workers[2].answer(workers[2].inits[0]);
     await Promise.all(loads);
     expect((await provider.complete({ prefix: "can you " })).text).toBe("hi");
+
+    // An uncaught error in a worker with a loaded model ends only what was running
+    const running = provider.complete({ prefix: "can you " });
+    workers[2].onerror?.({ message: "uncaught" });
+    await expect(running).rejects.toThrow("uncaught");
+    expect((await provider.complete({ prefix: "can you " })).text).toBe("hi");
+    expect(workers).toHaveLength(3);
     await provider.dispose();
     expect(workers[2].terminated).toBe(true);
   });
