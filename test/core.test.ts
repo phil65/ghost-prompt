@@ -167,6 +167,28 @@ describe("PromptHistory", () => {
     hist.clear();
     expect(hist.list()).toEqual([]);
   });
+
+  test("record() keeps what other tabs have stored and does not restore what they have cleared", () => {
+    const data = new Map<string, string>();
+    const storage = {
+      getItem: (key: string) => data.get(key) ?? null,
+      setItem: (key: string, value: string) => void data.set(key, value),
+    };
+    Object.defineProperty(globalThis, "localStorage", { configurable: true, value: storage });
+    try {
+      const [tab1, tab2] = [new PromptHistory(), new PromptHistory()];
+      tab1.record("prompt from tab one");
+      tab2.record("prompt from tab two");
+      expect(new PromptHistory().list()).toEqual(["prompt from tab two", "prompt from tab one"]);
+
+      tab1.clear();
+      tab2.record("something else");
+      expect(new PromptHistory().list()).toEqual(["something else"]);
+      expect(tab2.list()).toEqual(["something else"]);
+    } finally {
+      Reflect.deleteProperty(globalThis, "localStorage");
+    }
+  });
 });
 
 function createMockProvider(fn: (req: CompletionRequest) => Promise<CompletionResult>): CompletionProvider {

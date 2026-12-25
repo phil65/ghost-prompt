@@ -54,6 +54,8 @@ export class PromptHistory {
     // Skip multi-line pastes (usually logs/code blocks, not reusable prompts)
     if (cleaned.includes("\n")) return;
 
+    // Another tab may have recorded or cleared prompts since
+    this.hydrate();
     const lower = cleaned.toLowerCase();
     const existing = this.items.find((item) => item.text.toLowerCase() === lower);
     const updated: HistoryEntry = {
