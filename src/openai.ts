@@ -33,12 +33,20 @@ interface OpenAICompletionChoice {
   index?: number;
   text?: string;
   logprobs?: {
+    /** Original completions API (`vLLM`, `SGLang`). */
     token_logprobs?: Array<number | null>;
+    /** Chat API format, which `llama-server` and `Ollama` also use here. */
+    content?: Array<{ logprob?: number }> | null;
   } | null;
 }
 
 interface OpenAICompletionResponse {
   choices?: OpenAICompletionChoice[];
+}
+
+/** Sent instead of a chunk when the server fails after the stream has started. */
+interface SseError {
+  error?: { message?: string } | string | null;
 }
 
 interface LlamaInfillResponse {
@@ -66,6 +74,12 @@ function summarizeLogprobs(logprobs: number[]): { p0: number; geoMeanP: number }
     p0: Number(p0.toFixed(4)),
     geoMeanP: Number(geoMeanP.toFixed(4)),
   };
+}
+
+function extractCompletionLogprobs({ logprobs }: OpenAICompletionChoice): number[] {
+  return (logprobs?.token_logprobs ?? logprobs?.content?.map((item) => item.logprob) ?? []).filter(
+    (v): v is number => typeof v === "number",
+  );
 }
 
 function extractInfillLogprobs(data: LlamaInfillResponse): number[] {
@@ -119,11 +133,17 @@ async function consumeSseStream(
         const payload = line.slice(5).trim();
         if (!payload || payload === "[DONE]") continue;
 
-        let parsed: OpenAICompletionResponse & LlamaInfillResponse;
+        let parsed: OpenAICompletionResponse & LlamaInfillResponse & SseError;
         try {
           parsed = JSON.parse(payload);
         } catch {
           continue;
+        }
+
+        if (parsed.error) {
+          void reader.cancel().catch(() => {});
+          const message = typeof parsed.error === "string" ? parsed.error : parsed.error.message;
+          throw new Error(message || "The server reported an error during the stream.");
         }
 
         if (mode === "infill") {
@@ -150,7 +170,7 @@ async function consumeSseStream(
           const idx = choice.index ?? 0;
           const b = getBranch(idx);
           const delta = choice.text ?? "";
-          const chunkLps = (choice.logprobs?.token_logprobs ?? []).filter((v): v is number => typeof v === "number");
+          const chunkLps = extractCompletionLogprobs(choice);
           if (chunkLps.length > 0) b.logprobs.push(...chunkLps);
           if (delta) {
             b.text += delta;
@@ -312,8 +332,7 @@ export class OpenAICompatibleProvider implements CompletionProvider {
       for (const choice of data.choices ?? []) {
         const text = choice.text ?? "";
         if (!text) continue;
-        const lps = (choice.logprobs?.token_logprobs ?? []).filter((v): v is number => typeof v === "number");
-        const { p0, geoMeanP } = summarizeLogprobs(lps);
+        const { p0, geoMeanP } = summarizeLogprobs(extractCompletionLogprobs(choice));
         candidates.push({ text, p0, geoMeanP, source: "model" });
       }
       const primary = candidates[0];

@@ -275,6 +275,31 @@ describe("PromptCompleter", () => {
     expect(t2.text).toBe("test for this?");
     expect(t2.source).toBe("model");
   });
+
+  test("does not repeat the space at the end of the prefix", async () => {
+    const candidate = (text: string) => ({ text, p0: 0.9, geoMeanP: 0.9, source: "model" as const });
+    const provider = createMockProvider(async (req) => {
+      for (const text of [" ", " add a"]) req.onPartial?.({ text, p0: 0.9, geoMeanP: 0.9, tokensGenerated: 2 });
+      const candidates = [" add a test", "add a test", " explain it"].map(candidate);
+      return { ...candidates[0], candidates, latencyMs: 5 };
+    });
+    const completer = new PromptCompleter({ history: false, provider, turn1Mode: "normal", maxCandidates: 3 });
+    const run = async (prefix: string) => {
+      const partials: string[] = [];
+      const r = await completer.complete({ prefix, onPartial: (p) => partials.push(p.text) });
+      return { partials, text: r.text, candidates: r.candidates?.map((c) => c.text) };
+    };
+    expect(await run("can you ")).toEqual({
+      partials: ["add a"],
+      text: "add a test",
+      candidates: ["add a test", "explain it"],
+    });
+    expect(await run("can you")).toEqual({
+      partials: [" ", " add a"],
+      text: " add a test",
+      candidates: [" add a test", "add a test", " explain it"],
+    });
+  });
 });
 
 describe("GhostPromptStore", () => {
@@ -602,6 +627,67 @@ describe("OpenAICompatibleProvider", () => {
     expect(infillPartials).toEqual(["return ", "return a + b;"]);
     expect(r2.text).toBe("return a + b;");
     expect(r2.p0).toBeCloseTo(0.9, 3);
+  });
+
+  test("reads the logprobs of llama-server and Ollama, so that the confidence filter works", async () => {
+    // Two tokens of a guess with probability 0.01 each, as in llama.cpp's to_json_oaicompat()
+    const choice = (tokens: string[]) => ({
+      choices: [
+        {
+          index: 0,
+          text: tokens.join(""),
+          logprobs: { content: tokens.map((token, id) => ({ id, token, logprob: Math.log(0.01), top_logprobs: [] })) },
+        },
+      ],
+    });
+    const mockFetch = (async (_url: string | URL | Request, init?: RequestInit) => {
+      if (!JSON.parse(String(init?.body)).stream) return Response.json(choice(["xq", "zv"]));
+      const events = [["xq"], ["zv"]].map((tokens) => `data: ${JSON.stringify(choice(tokens))}\n\n`);
+      return new Response(`${events.join("")}data: [DONE]\n\n`, { headers: { "content-type": "text/event-stream" } });
+    }) as typeof fetch;
+
+    for (const stream of [true, false]) {
+      const provider = new OpenAICompatibleProvider({ baseUrl: "http://x", model: "m", stream, fetch: mockFetch });
+      const raw = await provider.complete({ prefix: "can you add", onPartial() {} });
+      expect(raw).toMatchObject({ text: "xqzv", p0: 0.01, geoMeanP: 0.01 });
+
+      const partials: string[] = [];
+      const completer = new PromptCompleter({ provider, history: false });
+      const r = await completer.complete({ prefix: "can you add", onPartial: (p) => partials.push(p.text) });
+      expect(r.text).toBe("");
+      expect(partials).toEqual([]);
+    }
+  });
+
+  test("an error event inside an SSE stream rejects the completion and closes the stream", async () => {
+    const chunk = { choices: [{ text: "add a" }], content: "add a" };
+    for (const mode of ["completions", "infill"] as const) {
+      for (const [error, message] of [
+        [{ code: 500, message: "Context size has been exceeded.", type: "server_error" }, /^Context size/],
+        ["model runner has stopped", /^model runner/],
+        [{ code: 500 }, /reported an error/],
+      ] as const) {
+        let cancelled = false;
+        const body = new ReadableStream<Uint8Array>({
+          start(ctrl) {
+            for (const event of [chunk, { error }]) {
+              ctrl.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(event)}\n\n`));
+            }
+          },
+          cancel() {
+            cancelled = true;
+          },
+        });
+        const mockFetch = (async () =>
+          new Response(body, { headers: { "content-type": "text/event-stream" } })) as unknown as typeof fetch;
+        const provider = new OpenAICompatibleProvider({ baseUrl: "http://x", model: "m", mode, fetch: mockFetch });
+        const partials: string[] = [];
+        const result = provider.complete({ prefix: "can you ", onPartial: (p) => partials.push(p.text) });
+        await expect(result).rejects.toThrow(message);
+        expect(partials).toEqual(["add a"]);
+        expect(cancelled).toBe(true);
+      }
+    }
   });
 });
 
