@@ -168,6 +168,37 @@ describe("PromptHistory", () => {
     expect(hist.list()).toEqual([]);
   });
 
+  test("prompts of the session stay when localStorage is full", () => {
+    let stored = JSON.stringify(["old stored prompt"]);
+    let full = true;
+    const storage = {
+      getItem: () => stored,
+      setItem: (_key: string, value: string) => {
+        if (full) throw new Error("QuotaExceededError");
+        stored = value;
+      },
+    };
+    Object.defineProperty(globalThis, "localStorage", { configurable: true, value: storage });
+    try {
+      const history = new PromptHistory();
+      history.record("run the tests");
+      history.record("commit and push");
+      expect(history.list()).toEqual(["commit and push", "run the tests", "old stored prompt"]);
+
+      // They are saved as soon as there is room again
+      full = false;
+      history.record("open a pull request");
+      expect(new PromptHistory().list()).toEqual([
+        "open a pull request",
+        "commit and push",
+        "run the tests",
+        "old stored prompt",
+      ]);
+    } finally {
+      Reflect.deleteProperty(globalThis, "localStorage");
+    }
+  });
+
   test("record() keeps what other tabs have stored and does not restore what they have cleared", () => {
     const data = new Map<string, string>();
     const storage = {
