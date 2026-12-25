@@ -1,5 +1,6 @@
+import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -129,6 +130,23 @@ console.log("Packed runtime smoke: OK");
 `;
   writeFileSync(join(consumerDir, "runtime.mjs"), runtimeCheck);
   execFileSync("node", ["runtime.mjs"], { cwd: consumerDir, stdio: "inherit" });
+
+  // 5. The README's one-line worker file keeps the worker: its bare import must not be tree-shaken
+  writeFileSync(join(consumerDir, "ghost.worker.ts"), 'import "ghost-prompt/webgpu/worker";\n');
+  execFileSync(
+    "bun",
+    [
+      "build",
+      "ghost.worker.ts",
+      "--outfile=ghost.worker.mjs",
+      "--target=browser",
+      "--format=esm",
+      "--external=@huggingface/transformers",
+    ],
+    { cwd: consumerDir, stdio: "pipe" },
+  );
+  assert.match(readFileSync(join(consumerDir, "ghost.worker.mjs"), "utf8"), /onmessage/);
+  console.log("Bundled worker smoke: OK");
 } finally {
   if (tarballPath) rmSync(tarballPath, { force: true });
   rmSync(workDir, { recursive: true, force: true });
