@@ -50,6 +50,19 @@ const MIRRORED_STYLES = [
   "borderLeftWidth",
 ] as const;
 
+/** Runs `move`, which puts `textarea` elsewhere in the document, so that it does not lose focus and scroll position. */
+function keepingFocus(textarea: HTMLTextAreaElement, move: () => void): void {
+  const focused = textarea.matches(":focus");
+  const { selectionStart, selectionEnd, selectionDirection, scrollTop, scrollLeft } = textarea;
+  move();
+  if (focused) {
+    textarea.focus({ preventScroll: true });
+    textarea.setSelectionRange(selectionStart, selectionEnd, selectionDirection);
+  }
+  textarea.scrollTop = scrollTop;
+  textarea.scrollLeft = scrollLeft;
+}
+
 /**
  * Attaches inline ghost-text autocompletion to any native `<textarea>` element.
  *
@@ -113,8 +126,10 @@ export function attachGhostPrompt(
   const prevZ = textarea.style.zIndex;
 
   if (parent) {
-    parent.insertBefore(wrapper, textarea);
-    wrapper.append(backdrop, textarea);
+    keepingFocus(textarea, () => {
+      parent.insertBefore(wrapper, textarea);
+      wrapper.append(backdrop, textarea);
+    });
   }
 
   textarea.style.position = "relative";
@@ -296,8 +311,9 @@ export function attachGhostPrompt(
       textarea.style.position = prevPos;
       textarea.style.zIndex = prevZ;
 
-      if (wrapper.parentElement) {
-        wrapper.parentElement.insertBefore(textarea, wrapper);
+      const outer = wrapper.parentElement;
+      if (outer) {
+        keepingFocus(textarea, () => outer.insertBefore(textarea, wrapper));
         wrapper.remove();
       }
       if (ownsStore) {

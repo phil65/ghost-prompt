@@ -369,7 +369,35 @@ try {
     assert.deepEqual(scroll.overlay, scroll.textarea, style);
   }
 
-  console.log("Playwright DOM E2E (17 scenarios): OK");
+  // 18. Attaching and destroy() keep focus, selection and scroll position
+  const states = await page.evaluate(() => {
+    const { attached, attachGhostPrompt, mockProvider } = window.__E2E__;
+    attached.destroy();
+    const host = document.getElementById("host");
+    host.innerHTML = `<textarea id="box"></textarea>`;
+    const textarea = host.firstElementChild;
+    textarea.value = "one\n".repeat(30);
+    textarea.focus();
+    textarea.setSelectionRange(4, 7);
+    textarea.scrollTop = 40;
+    const state = () => [
+      document.activeElement === textarea,
+      textarea.selectionStart,
+      textarea.selectionEnd,
+      textarea.scrollTop,
+    ];
+    const next = attachGhostPrompt(textarea, { provider: mockProvider, history: false });
+    const states = [state()];
+    next.destroy();
+    states.push(state());
+    return states;
+  });
+  assert.deepEqual(states, [
+    [true, 4, 7, 40],
+    [true, 4, 7, 40],
+  ]);
+
+  console.log("Playwright DOM E2E (18 scenarios): OK");
 } finally {
   await browser.close();
   server.close();
