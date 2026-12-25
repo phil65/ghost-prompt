@@ -59,10 +59,12 @@ const mockProvider = {
 // Like the README example: the arrays are new on every render
 function ChatComposer({ messages }) {
   const [value, setValue] = useState("");
+  const [lastLineOnly, setLastLineOnly] = useState(false);
   const provider = useMemo(() => mockProvider, []);
+  const start = lastLineOnly ? value.lastIndexOf("\\n") + 1 : 0;
   const ghost = useGhostPrompt({
-    value,
-    onChange: setValue,
+    value: value.slice(start),
+    onChange: (next) => setValue(value.slice(0, start) + next),
     provider,
     history: { storageKey: null },
     debounceMs: 60,
@@ -71,7 +73,7 @@ function ChatComposer({ messages }) {
     conversationTail: messages.slice(-2),
     contextHints: ["src/auth.ts"],
   });
-  Object.assign(window.__REACT_E2E__, { ghost, setValue });
+  Object.assign(window.__REACT_E2E__, { ghost, setValue, setLastLineOnly });
   return createElement(GhostTextarea, {
     value,
     onChange: setValue,
@@ -197,7 +199,30 @@ try {
   assert.equal(undone[1], "can you ", undone.join("|"));
   assert.notEqual(undone[2], "can you ");
 
-  // 6. Nothing is accepted into a read-only textarea
+  // 6. Without execCommand (jsdom, happy-dom) the text is still accepted
+  await page.evaluate(() => {
+    window.__REACT_E2E__.execCommand = document.execCommand;
+    document.execCommand = undefined;
+  });
+  await box.fill("");
+  await page.keyboard.type("can you ");
+  await waitForSuggestion("add a unit");
+  await page.keyboard.press("Tab");
+  assert.equal(await box.inputValue(), "can you add a unit");
+  await page.evaluate(() => (document.execCommand = window.__REACT_E2E__.execCommand));
+
+  // 7. The hook may complete only a part of the text of the element
+  await page.evaluate(() => window.__REACT_E2E__.setLastLineOnly(true));
+  await box.fill("");
+  await page.keyboard.type("first line");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("can you ");
+  await waitForSuggestion("add a unit");
+  await page.keyboard.press("Tab");
+  assert.equal(await box.inputValue(), "first line\ncan you add a unit");
+  await page.evaluate(() => window.__REACT_E2E__.setLastLineOnly(false));
+
+  // 8. Nothing is accepted into a read-only textarea
   await box.fill("");
   await page.keyboard.type("can you ");
   await waitForSuggestion("add a unit");
@@ -205,7 +230,7 @@ try {
   await page.keyboard.press("Tab");
   assert.equal(await box.inputValue(), "can you ");
 
-  console.log("Playwright React E2E (6 scenarios): OK");
+  console.log("Playwright React E2E (8 scenarios): OK");
 } finally {
   await browser.close();
   server.close();

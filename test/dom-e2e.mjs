@@ -269,12 +269,20 @@ try {
   assert.equal(await box.inputValue(), "can you ");
   await box.evaluate((el) => (el.readOnly = false));
 
-  // 13. destroy() unwraps overlay DOM cleanly
+  // 13. Without execCommand (jsdom, happy-dom) the text is still accepted
+  await page.evaluate(() => (document.execCommand = undefined));
+  await box.fill("");
+  await page.keyboard.type("can you ");
+  await page.waitForFunction(() => document.querySelector("[data-ghost-prompt-text]")?.textContent === "add a unit");
+  await page.keyboard.press("Tab");
+  assert.equal(await box.inputValue(), "can you add a unit");
+
+  // 14. destroy() unwraps overlay DOM cleanly
   await page.evaluate(() => window.__E2E__.attached.destroy());
   assert.equal(await page.locator("[data-ghost-prompt-wrapper]").count(), 0);
   assert.equal(await page.locator("#box").count(), 1);
 
-  console.log("Playwright DOM E2E (13 scenarios): OK");
+  console.log("Playwright DOM E2E (14 scenarios): OK");
 } finally {
   await browser.close();
   server.close();

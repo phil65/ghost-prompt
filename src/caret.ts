@@ -12,6 +12,8 @@ export function isCaretAtEnd(element: HTMLTextAreaElement | HTMLInputElement): b
  */
 export function insertAtCaret(element: HTMLTextAreaElement | HTMLInputElement, text: string): boolean {
   const root = element.getRootNode() as Document | ShadowRoot;
-  // Deprecated, but nothing else keeps the undo history, which an assignment to `value` discards
-  return root.activeElement === element && element.ownerDocument.execCommand("insertText", false, text);
+  // Deprecated, but nothing else keeps the undo history, which an assignment to `value` discards. jsdom and
+  // happy-dom do not have it
+  const doc: Partial<Document> = element.ownerDocument;
+  return root.activeElement === element && (doc.execCommand?.("insertText", false, text) ?? false);
 }

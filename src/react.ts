@@ -180,12 +180,14 @@ export function useGhostPrompt(options: UseGhostPromptOptions): UseGhostPromptRe
   const insertAccepted = useCallback(
     (element: HTMLTextAreaElement | HTMLInputElement, accepted: string) => {
       if (!accepted) return;
+      const value = valueRef.current;
       const before = element.value;
       if (!insertAtCaret(element, accepted)) {
-        onChangeRef.current(valueRef.current + accepted);
+        onChangeRef.current(value + accepted);
       } else if (element.value !== before) {
-        // The insertion itself only calls the `onChange` of the element
-        onChangeRef.current(element.value);
+        // The insertion itself only calls the `onChange` of the element. `value` may be only a part of its text
+        // (the last line), and `maxlength` may have cut what was accepted
+        onChangeRef.current(value + element.value.slice(before.length));
       } else {
         // No room left: the store must not go on with a text that is not there
         store.dismiss();
