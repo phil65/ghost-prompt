@@ -117,6 +117,7 @@ export class GhostPromptStore {
       candidates: [],
       activeIndex: 0,
       source: "none",
+      isGenerating: false,
     });
   }
 
@@ -227,8 +228,6 @@ export class GhostPromptStore {
         source: active.source,
       });
       return;
-    } else if (this.snapshot.suggestion || this.snapshot.candidates.length > 0) {
-      this.update({ suggestion: "", candidates: [], activeIndex: 0, source: "none" });
     }
 
     this.cancelPending();
@@ -253,6 +252,16 @@ export class GhostPromptStore {
         });
         return;
       }
+    }
+
+    if (this.snapshot.suggestion || this.snapshot.candidates.length > 0 || this.snapshot.isGenerating) {
+      this.update({
+        suggestion: "",
+        candidates: [],
+        activeIndex: 0,
+        source: "none",
+        isGenerating: false,
+      });
     }
 
     if (!this.completer.getProvider()) return;
@@ -401,7 +410,8 @@ export class GhostPromptStore {
     if (/[.?!]\s*$/.test(value)) return;
     if (!this.completer.getProvider() || this.snapshot.providerState !== "ready") return;
 
-    const seq = ++this.requestSeq;
+    this.cancelPending();
+    const seq = this.requestSeq;
     void this.runModelCompletion(seq, value, this.lastConversationTail, this.lastContextHints);
   }
 
@@ -413,6 +423,7 @@ export class GhostPromptStore {
   ): Promise<void> {
     if (this.disposed || seq !== this.requestSeq) return;
 
+    this.activeAbort?.abort();
     const controller = new AbortController();
     this.activeAbort = controller;
     this.update({ isGenerating: true });

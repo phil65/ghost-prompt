@@ -180,10 +180,11 @@ export class WebGpuWorkerProvider implements CompletionProvider {
     }
 
     const id = this.nextId++;
+    const worker = this.worker;
     const onAbort = () => {
-      if (this.worker) {
+      if (worker && this.worker === worker) {
         const msg: WorkerInboundMessage = { id: this.nextId++, type: "cancel", targetId: id };
-        this.worker.postMessage(msg);
+        worker.postMessage(msg);
       }
     };
     request.signal?.addEventListener("abort", onAbort, { once: true });
@@ -231,15 +232,27 @@ export class WebGpuWorkerProvider implements CompletionProvider {
     this.loaded = false;
     this.loading = null;
     if (!worker) return;
+    this.worker = null;
+    this.rejectPending(new Error("WebGpuWorkerProvider disposed."));
     // During a load the worker would answer only after the whole download
     if (!loading) {
-      try {
-        await this.call("dispose", undefined);
-      } catch {
-        // Ignore worker shutdown errors
-      }
+      await new Promise<void>((resolve) => {
+        const id = this.nextId++;
+        worker.onmessage = (event: MessageEvent<WorkerOutboundMessage>) => {
+          const msg = event.data;
+          if (msg && typeof msg === "object" && msg.id === id && "ok" in msg) {
+            resolve();
+          }
+        };
+        worker.onerror = () => resolve();
+        try {
+          worker.postMessage({ id, type: "dispose" } satisfies WorkerInboundMessage);
+        } catch {
+          resolve();
+        }
+      });
     }
-    this.closeWorker(worker, new Error("WebGpuWorkerProvider disposed."));
+    worker.terminate();
   }
 
   private closeWorker(worker: Worker, reason: Error): void {
@@ -264,6 +277,7 @@ export class WebGpuWorkerProvider implements CompletionProvider {
       : new Worker(new URL("./webgpu-worker.js", import.meta.url), { type: "module" });
 
     worker.onmessage = (event: MessageEvent<WorkerOutboundMessage>) => {
+      if (this.worker !== worker) return;
       const msg = event.data;
       if (!msg || typeof msg !== "object") return;
       const entry = this.pending.get(msg.id);
@@ -281,6 +295,7 @@ export class WebGpuWorkerProvider implements CompletionProvider {
     };
 
     worker.onerror = (err: ErrorEvent) => {
+      if (this.worker !== worker) return;
       const reason = new Error(`WebGPU worker error: ${err.message || "unknown worker failure"}`);
       if (this.loaded) {
         // An uncaught error does not end a worker: it keeps its model and answers the next call
