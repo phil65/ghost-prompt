@@ -40,8 +40,6 @@ if (!workerSelf.crossOriginIsolated) {
 
 let tokenizer: TokenizerLike | null = null;
 let model: ModelLike | null = null;
-let loadedModelId: string | null = null;
-let loadedDtype: string | null = null;
 let activeStop: InterruptableStoppingCriteria | null = null;
 
 interface SnapshotEntry {
@@ -243,15 +241,17 @@ async function handleInit(
     env.backends.onnx.wasm.wasmPaths = payload.wasmPaths;
   }
 
-  if (model && (loadedModelId !== payload.modelId || loadedDtype !== payload.dtype)) {
+  if (model) {
     staticSnapshot = null;
-    await model.dispose();
+    const prev = model;
     model = null;
+    tokenizer = null;
+    await prev.dispose();
   }
 
   const t0 = performance.now();
-  tokenizer = (await AutoTokenizer.from_pretrained(payload.modelId)) as unknown as TokenizerLike;
-  model = (await AutoModelForCausalLM.from_pretrained(payload.modelId, {
+  const nextTokenizer = (await AutoTokenizer.from_pretrained(payload.modelId)) as unknown as TokenizerLike;
+  const nextModel = (await AutoModelForCausalLM.from_pretrained(payload.modelId, {
     device: "webgpu",
     dtype: payload.dtype,
     progress_callback: (info: Record<string, unknown>) => {
@@ -269,14 +269,19 @@ async function handleInit(
     },
   })) as unknown as ModelLike;
 
-  loadedModelId = payload.modelId;
-  loadedDtype = payload.dtype;
-
   // 2-token warmup to compile WebGPU shaders ahead of first keystroke
   const tWarm = performance.now();
-  const warmInp = tokenizer("Hello");
-  await model.generate({ ...warmInp, max_new_tokens: 2, do_sample: false });
+  try {
+    const warmInp = nextTokenizer("Hello");
+    await nextModel.generate({ ...warmInp, max_new_tokens: 2, do_sample: false });
+  } catch (err) {
+    await nextModel.dispose().catch(() => {});
+    throw err;
+  }
   const warmupMs = Math.round(performance.now() - tWarm);
+
+  tokenizer = nextTokenizer;
+  model = nextModel;
 
   return {
     modelId: payload.modelId,
@@ -862,6 +867,9 @@ workerSelf.onmessage = (event: MessageEvent<WorkerInboundMessage>) => {
   if (msg.type === "complete") {
     activeStop?.interrupt();
     waitingId = msg.id;
+  } else if (msg.type === "dispose") {
+    activeStop?.interrupt();
+    waitingId = null;
   }
 
   queue = queue.then(async () => {
@@ -900,8 +908,7 @@ workerSelf.onmessage = (event: MessageEvent<WorkerInboundMessage>) => {
           await model.dispose();
           model = null;
         }
-        loadedModelId = null;
-        loadedDtype = null;
+        tokenizer = null;
         result = { disposed: true };
       }
       workerSelf.postMessage({ id: msg.id, ok: true, result });

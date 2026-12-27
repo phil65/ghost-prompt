@@ -9,7 +9,10 @@ type Answer = Extract<WorkerOutboundMessage, { ok: boolean }>;
  * optionally with bytes to generate: the tokens of the stub are the bytes of the text.
  */
 async function startWorker() {
-  const generations: Array<{ prompt: string; finish: (output?: Uint8Array) => void }> = [];
+  const generations: Array<{ prompt: string; finish: (output?: Uint8Array) => void; interrupted: () => boolean }> = [];
+  let modelInstances = 0;
+  let disposedCount = 0;
+  let failNextWarmup = false;
 
   class Tensor {
     constructor(
@@ -23,23 +26,41 @@ async function startWorker() {
     (text: string) => ({ input_ids: new Tensor("int64", encode(text), [1, text.length]) }),
     { decode: (ids: number[]) => new TextDecoder().decode(Uint8Array.from(ids)) },
   );
-  const model = {
-    async dispose() {},
-    async generate(options: {
-      input_ids: Tensor;
-      past_key_values?: unknown;
-      logits_processor?: { list: Processor[] };
-    }) {
-      if (!options.logits_processor && !options.past_key_values) return; // the warmup of "init"
-      const prompt = String.fromCharCode(...Array.from(options.input_ids.data, Number));
-      const output = await new Promise<Uint8Array | undefined>((finish) => generations.push({ prompt, finish }));
-      // The first step repeats the last token of the prompt, which the worker removes for the token healing
-      for (const token of ["x".charCodeAt(0), ...(output ?? [])]) {
-        const logits = new Float32Array(256);
-        logits[token] = 20;
-        for (const processor of options.logits_processor?.list ?? []) processor._call([], { data: logits });
-      }
-    },
+  const createModel = () => {
+    modelInstances++;
+    return {
+      async dispose() {
+        disposedCount++;
+      },
+      async generate(options: {
+        input_ids: Tensor;
+        past_key_values?: unknown;
+        logits_processor?: { list: Processor[] };
+        stopping_criteria?: Array<{ interrupted: boolean }>;
+      }) {
+        if (!options.logits_processor && !options.past_key_values) {
+          if (failNextWarmup) {
+            failNextWarmup = false;
+            throw new Error("warmup shader compile failed");
+          }
+          return; // the warmup of "init"
+        }
+        const prompt = String.fromCharCode(...Array.from(options.input_ids.data, Number));
+        const output = await new Promise<Uint8Array | undefined>((finish) =>
+          generations.push({
+            prompt,
+            finish,
+            interrupted: () => options.stopping_criteria?.some((s) => s.interrupted) ?? false,
+          }),
+        );
+        // The first step repeats the last token of the prompt, which the worker removes for the token healing
+        for (const token of ["x".charCodeAt(0), ...(output ?? [])]) {
+          const logits = new Float32Array(256);
+          logits[token] = 20;
+          for (const processor of options.logits_processor?.list ?? []) processor._call([], { data: logits });
+        }
+      },
+    };
   };
   interface Processor {
     _call(ids: unknown[], logits: { data: Float32Array }): unknown;
@@ -47,7 +68,7 @@ async function startWorker() {
   void mock.module("@huggingface/transformers", () => ({
     env: { backends: { onnx: { wasm: {} } } },
     AutoTokenizer: { from_pretrained: async () => tokenizer },
-    AutoModelForCausalLM: { from_pretrained: async () => model },
+    AutoModelForCausalLM: { from_pretrained: async () => createModel() },
     DynamicCache: class {
       async dispose() {}
     },
@@ -96,7 +117,18 @@ async function startWorker() {
     while (generations.length === 0) await new Promise((r) => setTimeout(r, 0));
     return generations.shift()!;
   };
-  return { send, complete, generation, generations, partials, stop: () => Object.assign(scope, original) };
+  return {
+    send,
+    complete,
+    generation,
+    generations,
+    partials,
+    getModelStats: () => ({ modelInstances, disposedCount }),
+    setFailNextWarmup: (fail: boolean) => {
+      failNextWarmup = fail;
+    },
+    stop: () => Object.assign(scope, original),
+  };
 }
 
 let worker: Awaited<ReturnType<typeof startWorker>>;
@@ -155,4 +187,45 @@ test("a suggestion does not end within a character that takes several tokens", a
     expect(partials.join("")).not.toContain("\uFFFD");
     expect(partials.at(-1) ?? "").toBe(text);
   }
+});
+
+test("dispose interrupts a running completion and drops waiting completions immediately", async () => {
+  const { send, complete, generation, generations } = worker;
+  const running = complete("running");
+  const active = await generation();
+  const waiting = complete("waiting");
+
+  const disposing = send({ type: "dispose" });
+  expect(active.interrupted()).toBe(true);
+  active.finish();
+
+  expect(await running.answer).toMatchObject({ text: "", aborted: true });
+  expect(await waiting.answer).toMatchObject({ text: "", aborted: true });
+  expect(await disposing.answer).toEqual({ disposed: true });
+  expect(generations).toHaveLength(0);
+
+  // Re-init for subsequent tests
+  await send({ type: "init", payload: { modelId: "m", dtype: "q4" } }).answer;
+});
+
+test("handleInit disposes the loaded model if warmup throws and init is retried with the same modelId/dtype", async () => {
+  const { send, getModelStats, setFailNextWarmup } = worker;
+  const before = getModelStats();
+
+  // First re-init disposes existing model, loads a new one, then fails during warmup and disposes it too
+  setFailNextWarmup(true);
+  const failed = await send({ type: "init", payload: { modelId: "m", dtype: "q4" } }).answer;
+  expect(failed).toBeInstanceOf(Error);
+  expect((failed as Error).message).toContain("warmup shader compile failed");
+
+  const afterFail = getModelStats();
+  expect(afterFail.modelInstances).toBe(before.modelInstances + 1);
+  expect(afterFail.disposedCount).toBe(before.disposedCount + 2);
+
+  // Retry with the same modelId and dtype succeeds with zero leaked models
+  const retried = await send({ type: "init", payload: { modelId: "m", dtype: "q4" } }).answer;
+  expect(retried).toMatchObject({ modelId: "m", dtype: "q4" });
+  const afterRetry = getModelStats();
+  expect(afterRetry.modelInstances).toBe(before.modelInstances + 2);
+  expect(afterRetry.disposedCount).toBe(before.disposedCount + 2);
 });

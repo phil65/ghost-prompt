@@ -115,72 +115,92 @@ async function consumeSseStream(
   };
   request.signal?.addEventListener("abort", onAbort, { once: true });
 
+  const processLine = (
+    rawLine: string,
+  ): { branches: Array<{ text: string; logprobs: number[] }>; aborted: boolean } | null => {
+    const line = rawLine.trim();
+    if (!line || !line.startsWith("data:")) return null;
+    const payload = line.slice(5).trim();
+    if (!payload || payload === "[DONE]") return null;
+
+    let parsed: OpenAICompletionResponse & LlamaInfillResponse & SseError;
+    try {
+      parsed = JSON.parse(payload);
+    } catch {
+      return null;
+    }
+
+    if (parsed.error) {
+      void reader.cancel().catch(() => {});
+      const message = typeof parsed.error === "string" ? parsed.error : parsed.error.message;
+      throw new Error(message || "The server reported an error during the stream.");
+    }
+
+    if (mode === "infill") {
+      const b = getBranch(0);
+      const delta = parsed.content ?? "";
+      const chunkLps = extractInfillLogprobs(parsed);
+      if (chunkLps.length > 0) b.logprobs.push(...chunkLps);
+      if (delta) {
+        b.text += delta;
+        b.tokens += Math.max(1, chunkLps.length);
+        const { p0, geoMeanP } = summarizeLogprobs(b.logprobs);
+        request.onPartial?.({ text: b.text, p0, geoMeanP, tokensGenerated: b.tokens });
+      }
+      if (parsed.stop) {
+        return {
+          branches: [{ text: b.text, logprobs: b.logprobs }],
+          aborted: false,
+        };
+      }
+      return null;
+    }
+
+    for (const choice of parsed.choices ?? []) {
+      const idx = choice.index ?? 0;
+      const b = getBranch(idx);
+      const delta = choice.text ?? "";
+      const chunkLps = extractCompletionLogprobs(choice);
+      if (chunkLps.length > 0) b.logprobs.push(...chunkLps);
+      if (delta) {
+        b.text += delta;
+        b.tokens += Math.max(1, chunkLps.length);
+        if (idx === 0) {
+          const { p0, geoMeanP } = summarizeLogprobs(b.logprobs);
+          request.onPartial?.({ text: b.text, p0, geoMeanP, tokensGenerated: b.tokens });
+        }
+      }
+    }
+    return null;
+  };
+
   try {
     while (true) {
       if (request.signal?.aborted) {
         return { branches: [], aborted: true };
       }
       const { value, done } = await reader.read();
-      if (done) break;
+      if (done) {
+        if (request.signal?.aborted) {
+          return { branches: [], aborted: true };
+        }
+        buffer += decoder.decode();
+        if (buffer) {
+          for (const rawLine of buffer.split(/\r?\n/)) {
+            const early = processLine(rawLine);
+            if (early) return early;
+          }
+        }
+        break;
+      }
 
       buffer += decoder.decode(value, { stream: true });
       const lines = buffer.split(/\r?\n/);
       buffer = lines.pop() ?? "";
 
       for (const rawLine of lines) {
-        const line = rawLine.trim();
-        if (!line || !line.startsWith("data:")) continue;
-        const payload = line.slice(5).trim();
-        if (!payload || payload === "[DONE]") continue;
-
-        let parsed: OpenAICompletionResponse & LlamaInfillResponse & SseError;
-        try {
-          parsed = JSON.parse(payload);
-        } catch {
-          continue;
-        }
-
-        if (parsed.error) {
-          void reader.cancel().catch(() => {});
-          const message = typeof parsed.error === "string" ? parsed.error : parsed.error.message;
-          throw new Error(message || "The server reported an error during the stream.");
-        }
-
-        if (mode === "infill") {
-          const b = getBranch(0);
-          const delta = parsed.content ?? "";
-          const chunkLps = extractInfillLogprobs(parsed);
-          if (chunkLps.length > 0) b.logprobs.push(...chunkLps);
-          if (delta) {
-            b.text += delta;
-            b.tokens += Math.max(1, chunkLps.length);
-            const { p0, geoMeanP } = summarizeLogprobs(b.logprobs);
-            request.onPartial?.({ text: b.text, p0, geoMeanP, tokensGenerated: b.tokens });
-          }
-          if (parsed.stop) {
-            return {
-              branches: [{ text: b.text, logprobs: b.logprobs }],
-              aborted: false,
-            };
-          }
-          continue;
-        }
-
-        for (const choice of parsed.choices ?? []) {
-          const idx = choice.index ?? 0;
-          const b = getBranch(idx);
-          const delta = choice.text ?? "";
-          const chunkLps = extractCompletionLogprobs(choice);
-          if (chunkLps.length > 0) b.logprobs.push(...chunkLps);
-          if (delta) {
-            b.text += delta;
-            b.tokens += Math.max(1, chunkLps.length);
-            if (idx === 0) {
-              const { p0, geoMeanP } = summarizeLogprobs(b.logprobs);
-              request.onPartial?.({ text: b.text, p0, geoMeanP, tokensGenerated: b.tokens });
-            }
-          }
-        }
+        const early = processLine(rawLine);
+        if (early) return early;
       }
     }
 

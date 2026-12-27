@@ -216,6 +216,12 @@ describe("PromptHistory", () => {
       tab2.record("something else");
       expect(new PromptHistory().list()).toEqual(["something else"]);
       expect(tab2.list()).toEqual(["something else"]);
+
+      // Removing the key directly (localStorage.removeItem / localStorage.clear) must not resurrect old prompts
+      data.delete("ghost-prompt:history");
+      tab2.record("fresh prompt after clear");
+      expect(tab2.list()).toEqual(["fresh prompt after clear"]);
+      expect(new PromptHistory().list()).toEqual(["fresh prompt after clear"]);
     } finally {
       Reflect.deleteProperty(globalThis, "localStorage");
     }
@@ -531,6 +537,76 @@ describe("GhostPromptStore", () => {
     expect(store.getSnapshot()).toMatchObject({ providerState: "idle", support: null });
     await store.dispose();
   });
+
+  test("setProvider() and updateInput() clear isGenerating when cancelling an in-flight completion", async () => {
+    let resolveComplete!: (result: CompletionResult) => void;
+    const provider = createMockProvider(
+      () =>
+        new Promise((resolve) => {
+          resolveComplete = resolve;
+        }),
+    );
+    const store = new GhostPromptStore({
+      provider,
+      history: false,
+      debounceMs: 60,
+      wordBoundaryDebounceMs: 0,
+      turn1Mode: "normal",
+    });
+    await store.loadModel();
+
+    // Start in-flight completion
+    store.updateInput("can you ");
+    await new Promise((r) => setTimeout(r, 10));
+    expect(store.getSnapshot().isGenerating).toBe(true);
+
+    // Non-matching edit cancels the in-flight request -> isGenerating must clear during debounce
+    store.updateInput("totally different");
+    expect(store.getSnapshot().isGenerating).toBe(false);
+    resolveComplete({ text: "add a test", p0: 0.9, geoMeanP: 0.9, source: "model", latencyMs: 1 });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(store.getSnapshot().isGenerating).toBe(false);
+
+    // Start another in-flight completion, then replace the provider
+    store.updateInput("can you ");
+    await new Promise((r) => setTimeout(r, 10));
+    expect(store.getSnapshot().isGenerating).toBe(true);
+
+    store.setProvider(createMockProvider(provider.complete));
+    expect(store.getSnapshot().isGenerating).toBe(false);
+    resolveComplete({ text: "add a test", p0: 0.9, geoMeanP: 0.9, source: "model", latencyMs: 1 });
+    await new Promise((r) => setTimeout(r, 10));
+    store.updateInput("hello world");
+    expect(store.getSnapshot().isGenerating).toBe(false);
+    await store.dispose();
+  });
+
+  test("acceptWord() aborts the in-flight request when chaining after the last word of a streaming partial", async () => {
+    const signals: AbortSignal[] = [];
+    const reqs: CompletionRequest[] = [];
+    const provider = createMockProvider((req) => {
+      reqs.push(req);
+      if (req.signal) signals.push(req.signal);
+      return new Promise(() => {});
+    });
+    const store = new GhostPromptStore({ provider, history: false, debounceMs: 0, turn1Mode: "normal" });
+    await store.loadModel();
+
+    store.updateInput("can you ");
+    await new Promise((r) => setTimeout(r, 10));
+    expect(reqs).toHaveLength(1);
+    expect(signals[0].aborted).toBe(false);
+
+    reqs[0].onPartial?.({ text: "add", p0: 0.9, geoMeanP: 0.9, tokensGenerated: 1 });
+    expect(store.acceptWord()).toBe("add");
+    expect(reqs).toHaveLength(2);
+    expect(signals[0].aborted).toBe(true);
+    expect(signals[1].aborted).toBe(false);
+
+    await store.dispose();
+    expect(signals[0].aborted).toBe(true);
+    expect(signals[1].aborted).toBe(true);
+  });
 });
 
 describe("OpenAICompatibleProvider", () => {
@@ -706,6 +782,48 @@ describe("OpenAICompatibleProvider", () => {
         expect(partials).toEqual(["add a"]);
         expect(cancelled).toBe(true);
       }
+    }
+  });
+
+  test("processes a final SSE event even when the stream ends without a trailing newline", async () => {
+    const enc = new TextEncoder();
+    const streamOf = (chunk: string) =>
+      new ReadableStream<Uint8Array>({
+        start(ctrl) {
+          ctrl.enqueue(enc.encode(chunk));
+          ctrl.close();
+        },
+      });
+
+    // Final error event with no trailing newline
+    const errProvider = new OpenAICompatibleProvider({
+      baseUrl: "http://x",
+      model: "m",
+      fetch: (async () =>
+        new Response(streamOf(`data: {"error":{"message":"context exceeded"}}`), {
+          headers: { "content-type": "text/event-stream" },
+        })) as unknown as typeof fetch,
+    });
+    await expect(errProvider.complete({ prefix: "hello ", onPartial() {} })).rejects.toThrow("context exceeded");
+
+    // Final text delta with no trailing newline (completions & infill)
+    for (const [mode, line] of [
+      ["completions", `data: {"choices":[{"text":"world","logprobs":{"token_logprobs":[-0.1]}}]}`],
+      ["infill", `data: {"content":"world","completion_probabilities":[{"logprob":-0.1}]}`],
+    ] as const) {
+      const partials: string[] = [];
+      const provider = new OpenAICompatibleProvider({
+        baseUrl: "http://x",
+        model: "m",
+        mode,
+        fetch: (async () =>
+          new Response(streamOf(line), {
+            headers: { "content-type": "text/event-stream" },
+          })) as unknown as typeof fetch,
+      });
+      const res = await provider.complete({ prefix: "hello ", onPartial: (p) => partials.push(p.text) });
+      expect(res.text).toBe("world");
+      expect(partials).toEqual(["world"]);
     }
   });
 });
@@ -889,6 +1007,71 @@ describe("WebGpuWorkerProvider & presets", () => {
     expect(workers).toHaveLength(3);
     await provider.dispose();
     expect(workers[2].terminated).toBe(true);
+  });
+
+  test("load() called during an in-flight dispose() spawns a fresh worker and is not terminated by dispose()", async () => {
+    class DelayedDisposeWorker {
+      onmessage: ((e: { data: WorkerOutboundMessage }) => void) | null = null;
+      onerror: ((e: { message: string }) => void) | null = null;
+      terminated = false;
+      pendingDispose: (() => void) | null = null;
+      postMessage(msg: { id: number; type: string }) {
+        if (msg.type === "init") {
+          setTimeout(() => {
+            if (!this.terminated) this.onmessage?.({ data: { id: msg.id, ok: true, result: { modelId: "m" } } });
+          }, 15);
+        } else if (msg.type === "dispose") {
+          this.pendingDispose = () => {
+            if (!this.terminated) this.onmessage?.({ data: { id: msg.id, ok: true, result: { disposed: true } } });
+          };
+        } else if (msg.type === "complete") {
+          queueMicrotask(() => {
+            if (!this.terminated) {
+              this.onmessage?.({
+                data: {
+                  id: msg.id,
+                  ok: true,
+                  result: { text: "ok", p0: 1, geoMeanP: 1, source: "model", latencyMs: 1 },
+                },
+              });
+            }
+          });
+        }
+      }
+      terminate() {
+        this.terminated = true;
+      }
+    }
+
+    const workers: DelayedDisposeWorker[] = [];
+    const provider = new WebGpuWorkerProvider({
+      createWorker: () => {
+        const w = new DelayedDisposeWorker();
+        workers.push(w);
+        return w as unknown as Worker;
+      },
+    });
+    provider.isSupported = async () => ({ supported: true });
+
+    await provider.load();
+    expect(workers).toHaveLength(1);
+
+    const disposing = provider.dispose();
+    const reloading = provider.load();
+    await new Promise((r) => setTimeout(r, 5));
+    expect(workers).toHaveLength(2);
+    workers[0].pendingDispose?.();
+
+    await disposing;
+    await reloading;
+    expect(workers[0].terminated).toBe(true);
+    expect(workers[1].terminated).toBe(false);
+    expect((await provider.complete({ prefix: "hello " })).text).toBe("ok");
+
+    const finalDispose = provider.dispose();
+    workers[1].pendingDispose?.();
+    await finalDispose;
+    expect(workers[1].terminated).toBe(true);
   });
 });
 

@@ -139,7 +139,10 @@ export class PromptHistory {
     if (!this.storageKey || typeof localStorage === "undefined") return;
     try {
       const raw = localStorage.getItem(this.storageKey);
-      if (!raw) return;
+      if (!raw) {
+        this.items = [];
+        return;
+      }
       const parsed = JSON.parse(raw);
       if (!Array.isArray(parsed)) return;
 
