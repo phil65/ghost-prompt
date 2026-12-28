@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-23",
+  "updatedAt": "2026-12-28",
   "models": [
     {
       "id": "quality",
@@ -67,6 +67,28 @@
       "recommendedDtype": "q4f16",
       "verified": true,
       "notes": "Auto-discovered qwen3 ONNX model (20,796 HF downloads)."
+    },
+    {
+      "id": "gemma-3-270m-it",
+      "label": "gemma-3-270m-it (~273 MB)",
+      "modelId": "onnx-community/gemma-3-270m-it-ONNX",
+      "downloadMb": 273,
+      "languages": "multilingual",
+      "supportsFim": false,
+      "recommendedDtype": "q4f16",
+      "verified": true,
+      "notes": "Auto-discovered gemma3_text ONNX model (5,163 HF downloads)."
+    },
+    {
+      "id": "qwen2-5-0-5b-instruct-abliterated-v3",
+      "label": "Qwen2.5-0.5B-Instruct-abliterated-v3 (~474 MB)",
+      "modelId": "onnx-community/Qwen2.5-0.5B-Instruct-abliterated-v3-ONNX",
+      "downloadMb": 474,
+      "languages": "multilingual",
+      "supportsFim": true,
+      "recommendedDtype": "q4f16",
+      "verified": true,
+      "notes": "Auto-discovered qwen2 ONNX model (3,690 HF downloads)."
     }
   ],
   "blocklist": [
